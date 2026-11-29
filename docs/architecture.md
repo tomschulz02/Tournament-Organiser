@@ -93,8 +93,8 @@ navigation immediately; only the tab content waits on the request.
 html2canvas and DOMPurify with the PDF export — around half the application's JavaScript
 for a screen only an organiser opens. Printing through the browser replaced that on
 2026-08-10 and all three dependencies are gone, taking the chunk from roughly 427kB to
-30kB. It stays lazy because it is still the largest single screen: a grid, a list, an
-inspector and a generator.
+30kB. It stays lazy because it is still the largest single screen: a board, a list, its
+sheets and a generator.
 
 The two print layouts (grid and list) moved out to `components/ScheduleExportView.jsx`
 and `utils/scheduleExportDocument.js` on 2026-09-03, so both the organiser's own print
@@ -149,6 +149,14 @@ them on `document.body` so that neither `<main>`'s layout nor the header's and f
 
 Each of these cost real time to diagnose during the tournament view redesign. All fail
 silently — the page still renders, it is just wrong.
+
+**Testing the schedule maker and its print output.** Components have no tests, so these are
+checked in a browser. An HTML5 drag can't be started by an automated browser's mouse, so use
+dispatched `DragEvent`s with a `DataTransfer`, or a real browser by hand. `dataTransfer.getData`
+returns nothing during `dragover`, so a live preview reads the dragged item from React state. PDFs
+need no print dialog: `msedge --headless=new --print-to-pdf=out.pdf <url>`. `schedule-export.css`
+is inlined into the standalone print document as raw text, so it can only use tokens it declares
+itself, and anything that must print has to be a real border rather than a background or shadow.
 
 **Do not use `<header>`, `<main>` or `<img>` in new markup.** `App.css` styles them as
 bare element selectors. `header` in particular is the site's fixed top bar —
@@ -258,8 +266,8 @@ Complete:
 - `divisions` — round progression only. `divisions.controller.js` and
   `divisions.route.js` implement `GET` and `POST /:divisionId/progression`, backed by
   `progression.service.js` and `standings.js`. This is the newest code in the repository
-  and the pattern the rest should follow: the service owns the rules, checks ownership
-  via `getDivisionWithOwner`, and revalidates untrusted input; the controller maps named
+  and the pattern the rest should follow: the service owns the rules, checks the caller's
+  role via `utils/tournamentPermissions.js`, and revalidates untrusted input; the controller maps named
   service errors to status codes through a lookup table.
 
 Incomplete:

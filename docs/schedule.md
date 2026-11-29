@@ -58,7 +58,7 @@ assume a stored `days` array was the one it last wrote.
 Courts are positional: `buildCourtList` regenerates the list from a count and reuses the
 existing entry at each index. Reducing the court count therefore drops courts from the
 end, and any entry pointing at a dropped court keeps a `courtId` that no longer resolves.
-A court can also be removed from the overview panel directly, which never regenerates the
+A court can also be removed from Set up directly, which never regenerates the
 list — the removed court's own entries are dropped, so the fixtures among them return to
 the unscheduled list rather than being orphaned.
 
@@ -122,7 +122,35 @@ server validates on write rather than relying on the client to have sent somethi
 |---|---|---|---|
 | `dayStartTime` | string | `'09:00'` | `HH:MM`. First slot of the grid. |
 | `dayEndTime` | string | `'18:00'` | `HH:MM`. The grid stops before this. |
-| `slotMinutes` | integer | `30` | Row height of the grid, in minutes. **How the board is ruled, never how long a match is.** |
+| `slotMinutes` | integer | `30` | The spacing of the grid lines, in minutes. **How the board is ruled, never how long a match is**, except as the last fallback for a new placement when no match length has been chosen. |
+| `generator` | generator object \| `null` | `null` | Match lengths, and the rules and preferences the schedule was last generated with. Added 2026-09-24. `null` or absent means neither has been chosen yet, so Set up and Auto-schedule show the defaults. Being non-null does not mean the schedule was generated. |
+
+#### Generator
+
+Written by the generator on every run, and read back so its sheet opens on the same rules.
+Set up writes `fixtureDurationMinutes` and `roundDurations` here too, since 2026-11-04,
+because hand placement and the generator share them (`withMatchLengths` in `scheduleUtils.js`).
+Hours and courts live at `settings` and `courts`, and the generator is given those. Stored as given, like the rest of `settings`. `normaliseGeneratorSettings` in
+`scheduleUtils.js` reads it key by key, so a missing key takes its default.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `fixtureDurationMinutes` | integer \| `null` | `null` | Match length. `null` falls back to `slotMinutes`. |
+| `restEnabled` | boolean | `true` | Whether a minimum rest applies at all. |
+| `restMinutes` | integer \| `null` | `null` | The minimum gap between a team's matches on one day. `null` falls back to the match length. |
+| `maxPerDayEnabled` | boolean | `false` | Whether a team's matches per day are capped. |
+| `maxMatchesPerDay` | integer | `3` | The cap, when enabled. |
+| `maxWaitEnabled` | boolean | `false` | Whether the longest wait applies. |
+| `maxWaitMinutes` | integer | `120` | The longest a team should wait between two of its matches on one day. |
+| `knockoutGapEnabled` | boolean | `false` | Whether knockout rounds wait for a break after the round before. |
+| `knockoutGapMinutes` | integer \| `null` | `null` | The break. `null` falls back to the match length. |
+| `fitAll` | boolean | `true` | Bend the rest and daily-limit rules where that is the only way to place a fixture. |
+| `allowOverrun` | boolean | `false` | Run past `dayEndTime` on the last day as a last resort. |
+| `spreadDays` | boolean | `false` | Share matches across days in proportion to their court time, instead of filling the first day first. |
+| `courtAffinity` | boolean | `true` | Prefer keeping a pool on one court. |
+| `groupDivisions` | boolean | `true` | Prefer keeping a court on one division. |
+| `assignOfficials` | boolean | `false` | Assign an officiating team per match after placement. |
+| `roundDurations` | object | `{}` | Round name → match length in minutes, for rounds that differ from `fixtureDurationMinutes`. Keyed by the round a fixture belongs to (`roundHolding`), so the 3rd place playoff takes `Finals` and `Semifinals · Places 5-8` takes `Semifinals`. Non-positive or unreadable values are dropped. |
 
 Settings describe the grid the organiser is looking at, not a constraint on entries — the
 server stores an entry outside them without complaint. Since 2026-08-13 the grid's axis is
@@ -141,24 +169,43 @@ nothing at all. Two entries on one court may have two different lengths, and nei
 begin or end on a grid line.
 
 - **The schedule maker's board** draws an entry at its own start for its own length, over
-  grid lines that are a reading aid rather than a placement constraint. An organiser can
-  drag a range out on an empty column to create an entry, and drag a placed entry's edge to
-  change its length; both snap to five minutes, on every grid — the increment is not a
-  fraction of a row, because a length an organiser can draw should not depend on how the
-  board happens to be ruled.
+  grid lines that are a reading aid rather than a placement constraint. Its scale is fixed at
+  `PX_PER_MINUTE`, so changing `slotMinutes` redraws the lines and moves nothing. Any empty
+  time on a court is usable, including the gap after a short match inside one grid row.
+
+  Everything on the board works from the pointer, in five-minute steps on every grid: a drop,
+  a tap, dragging a range out on an empty column to create an entry, and dragging a placed
+  entry's edge to change its length. A drop or tap also butts against a neighbour within seven
+  minutes (`NEIGHBOUR_SNAP_MINUTES`). During a drag the board previews the entry at its true time
+  and length, gives any reason beside the pointer, and outlines the other matches of its teams.
+
+  **A new entry takes its round's length** (`getFixtureDefaultLength`): `roundDurations`, then
+  `fixtureDurationMinutes`, then `slotMinutes`. This is a default for new placements, never a
+  constraint, and a range drawn on the board keeps its drawn length. A tap that lands on a busy
+  time uses the next free start on that court.
+
+  **The client checks court, break and team clashes as an entry is placed**
+  (`getPlacementProblem`), with the same outcome the server would reach on save, plus a warning
+  for a team's gap under `BACK_TO_BACK_MINUTES`, which is allowed. Round order and court division
+  limits are still only checked on save.
+
   Drag-create is mouse and pen only: a touch drag on an empty part of the board is a
   scroll, and taking it would cost a phone the only way it has of moving around the day.
   The resize handles do take touch — they are 10px strips that scroll nothing worth
   keeping. Dragging near the top or bottom of the board scrolls it, so a day taller than
   the panel can still be reached; the same is true of dragging an entry to another court
   or time, which scrolls sideways as well.
-- **The printed grid** still snaps an entry to the whole rows that contain it, because a
-  sheet of paper has no way to draw a block at an arbitrary offset and keep the row legible.
-  Where a row holds more than one entry on a court, every one of them is printed, and any
-  entry whose start is not the row's own time carries its real times.
+- **The printed grid** draws an entry the same way, in millimetres, since 2026-11-04. Time
+  runs to scale down the page, so a match crosses grid lines where it needs to and two matches
+  can share one hour. A venue-wide break is one band across the courts. A match crossing a page
+  break prints on both pages and is marked as continued. An entry outside the day's hours has
+  nowhere to be drawn, so it is listed beneath the grid on the day's last page.
 
 Changing `slotMinutes` or `dayStartTime` after entries exist re-rules the board and moves
 nothing.
+
+Undo in the schedule maker holds up to 50 earlier versions of the draft in memory. None of it
+is stored: saving, discarding and closing all clear it, and there is no redo.
 
 ### Print
 
@@ -198,92 +245,173 @@ are shown nothing. What is stored only changes when the organiser saves. A row i
 the end of a day is ignored the same way, silently — a day getting shorter is not something
 worth interrupting anyone about.
 
-**The smart default reproduces the fixed page sizes it replaced**, then looks up to two rows
-earlier for a natural place to break: an empty slot row on the grid, the start of a new time
-on the list. It never looks *later*, so a page is never longer than the estimate — a short
-page prints with blank space at the foot, a long one silently overflows.
+**The smart default fills each sheet**, then looks up to two rows earlier for a natural place
+to break: a grid line that no match crosses, or the start of a new time on the list. It never
+looks *later*. The list's page size is a count of rows per orientation, measured with every row
+at its tallest (`PRINT_LIST_ROWS_PER_PAGE`), so a page of short rows leaves blank paper at its
+foot. List rows have a known height for that reason: two lines of team names at most, and one
+line each for the match's context and its officials. The grid's page size comes from the
+sheet's height and a minimum scale, raised if the day's shortest match needs more room for two
+lines of text (`getGridRowsPerPage` in `schedulePrintLayout.js`). About nine hours fits one
+landscape sheet.
 
-**The generator is stricter than the payload.** Everything it places lies inside the
-configured day and on a slot boundary, because it only ever builds candidate slots there —
-see Generation objectives below. Hand-placed entries and breaks are what the paragraph
-above is about.
+**A saved grid layout always fits its sheet.** All of a day's pages share one scale, set by the
+longest page (`getGridPrintScale`), so a match is the same height throughout. A layout that
+asks for a long day on one page gets shorter blocks, and they say less (`getBlockTier`).
+
+A row index in a saved break is only a time for a given `slotMinutes`. Changing the grid moves
+any saved breaks with it.
+
+**The generator is stricter than the payload.** Everything it places starts when its
+court comes free: at the day's start, when the court's previous match ends, when a break
+ends, or when another court frees up. It also lies inside the configured day unless the organiser allowed an overrun.
+See Generation objectives below. The paragraph above is about hand-placed entries and
+breaks.
 
 ## Generation objectives
 
-Settled 2026-08-11, implemented 2026-08-13. This section is what
+Settled 2026-08-11 and implemented 2026-08-13. Revised 2026-09-24, when the rules became
+the organiser's to switch and bend. This section is what
 `tourganiser-ui/src/utils/scheduleGenerator.js` is judged against, and what any future
 change to it has to argue with. The generator stays in the client — see
-`docs/decisions.md`.
+`docs/decisions.md`. The organiser's choices are saved at `settings.generator` (see
+above).
 
-### Hard constraints
+### Rules that never bend
 
-Feasibility, not preference. A slot either satisfies all six or it is not a candidate,
-and none of them can be traded away for a better score on anything below.
+The server rejects any schedule that breaks one of these, so the generator never
+produces one, whatever the settings.
 
 1. **Court exclusivity.** No two entries overlap on one court on one day. An entry with
    `courtId: null` is a break spanning every court and blocks all of them.
 2. **Court division restriction.** A court whose `divisions` array is non-empty takes
-   only fixtures of those divisions. A fixture whose `division_id` is not in the array —
-   including one with no `division_id` at all — is not a candidate for that court. Absent
-   or empty means the court takes any division. The server enforces the same rule on
-   write.
+   only fixtures of those divisions. A fixture with no `division_id` is refused by any
+   restricted court.
 3. **Team exclusivity.** No team plays two matches at the same time.
 4. **Round order.** A fixture of round *n* in a division may not start before every
-   fixture of that division's earlier rounds has finished. The server enforces the same
-   rule on write; see `docs/tournament-rules.md`.
-5. **Rest.** A gap of at least `restMinutes` between the end of one of a team's matches
-   and the start of the next, on the same day, checked in both directions. A team never
-   plays back to back.
-
-   `restMinutes` is a generation input in its own right, alongside the fixture duration,
-   and defaults to the fixture duration when nothing is asked for — which is what the rule
-   always came out at while it was expressed as a multiple of the match length. It stopped
-   being expressed that way on 2026-09-10: with the grid no longer tied to the match
-   length, "one slot of rest" named a unit that no longer existed.
-6. **Day bounds.** Every entry lies within the configured `dayStartTime` and `dayEndTime`.
+   fixture of that division's earlier rounds has finished. The generator is stricter than
+   the server here: it places no fixture of a round until **every** fixture of the earlier
+   rounds has been placed. A knockout round is left out rather than scheduled ahead of a
+   pool match that could not be placed.
 
 A team is only a team when the fixture names one. An unbound knockout slot carries a
 placeholder — `Rank 1`, `TBD` — and constrains nothing, which is how the server's
-validator treats a null `team_1`. Two semifinals both waiting on the pools are not the
-same team and must be free to run at once. Where the payload carries team ids they are
-used; where it does not, the name is used, and either way the key is scoped to the
-division, because two divisions may both have a "Team A".
+validator treats a null `team_1`. Where the payload carries team ids they are used;
+where it does not, the name is used, and either way the key is scoped to the division.
 
-### Objectives, in priority order
+### The organiser's rules
 
-1. **Minimise the finish time.** The venue is booked for a window; compactness wins.
-2. **Maximise rest** beyond the hard minimum, where it costs nothing above.
-3. **Minimise division changeovers.** A division need not be strictly contiguous, but a
-   court should switch between divisions as seldom as possible.
-4. **Court affinity for pools.** Last and least — nice when it is free.
+Each can be switched on or off.
 
-### The algorithm is lexicographic, not weighted
+5. **Minimum rest** (`restEnabled`, `restMinutes`). A gap of at least `restMinutes`
+   between the end of one of a team's matches and the start of the next, on the same day,
+   measured on both sides. Defaults to one match length, which is what the rule always
+   came out at.
+6. **Daily limit** (`maxPerDayEnabled`, `maxMatchesPerDay`). No team plays more than
+   this many matches on one day. Off by default.
+7. **Break before knockout rounds** (`knockoutGapEnabled`, `knockoutGapMinutes`). A
+   knockout round (`type: 'knockout'` in `state.rounds`) may not start until this long
+   after the latest end of its division's earlier rounds on the same day. A round that
+   ended the day before has had the night. This is the rest that rule 5 can't give,
+   because knockout teams are unbound until the round before has been played. Off by
+   default.
+8. **Longest wait** (`maxWaitEnabled`, `maxWaitMinutes`). The most time a team should
+   wait between two of its matches on the same day. Unlike the others, it never refuses a
+   placement, because refusing would only lengthen the wait. A team that would run over
+   the limit if its match waited one more match length is played first. A wait that still
+   runs over is reported. Off by default.
+9. **Day bounds.** Every entry lies within `dayStartTime` and `dayEndTime`. This rule
+   can't be switched off, but `allowOverrun` lets it bend as a last resort (below).
 
-Two candidate slots are compared on the first objective; only where they tie is the
-second consulted, and so on, ending in a total tiebreak so that two genuinely equivalent
-slots always resolve the same way. Generation is deterministic: the same input produces
-the same schedule.
+### Bending to fit every fixture
 
-This is deliberate, and it is the whole point of the 2026-08-13 rewrite. The generator it
-replaced summed weights — court affinity `+180` against earliness `-2` per slot index —
-so ninety slots of delay cost exactly one affinity bonus and a pool match could be pushed
-hours later to stay on its court. Nobody could have justified those numbers, and nobody
-could predict what changing one would do. A weighted sum needs numbers that compose; a
-priority order needs only an order.
+With `fitAll` on, rules 5, 6 and 7 may bend where that is the only way to place a fixture,
+and as little as possible:
 
-Because the first objective is the slot's start instant and slots are of fixed size,
-compactness falls out of the structure rather than being scored: take the earliest
-feasible time, then choose among the courts free at that time using the objectives below
-it.
+- **A bend only fills a court that would otherwise stand idle.** A match that satisfies
+  every rule always wins the court over one that doesn't.
+- **A bend happens only once time is running out.** Slack is the free court time left
+  minus the matches still to place. It never rises during a pass: placing a match leaves
+  it unchanged and an idle court lowers it. A bend is allowed only once slack falls below
+  a margin, so bends collect at the tail of the schedule. The generator tries a range of
+  margins (0, 1, 2, 4, … and finally "always") and keeps the best result.
+- **Bends are spread across teams.** Each bend costs one more than the last bend for the
+  same team. Three teams each playing back to back once is preferred to one team playing
+  three in a row.
 
-### Under capacity, leave fixtures unplaced
+Results are ranked by: most fixtures placed, then the least overrun, then the lowest
+bend cost, then the fewest bends for any single team, then the earliest finish. A
+strict pass that places everything ends the search at once, with nothing bent.
 
-A fixture with no feasible slot goes to `unscheduledFixtures` and the schedule is returned
-without it. No hard constraint is relaxed to make it fit. A tight tournament will
-therefore report fixtures that an earlier generator would have placed back to back — that
-is the intended trade, and the warning names the constraint that blocked it rather than
-blaming capacity for everything, so an organiser knows whether to add a court, extend the
-day, or shorten matches.
+**Overrun** (`allowOverrun`) is tried only when bending can't place everything. It adds
+slots after `dayEndTime` on the **last enabled day only**, one at a time, and stops as
+soon as everything fits or the day reaches 23:59. An entry past `dayEndTime` is listed
+beneath the board's grid, as any entry outside the day is.
+
+Every bend is returned in the generator's `report.ruleBreaks`, grouped by rule with
+the entries and teams involved, and shown to the organiser after generating.
+
+### How a schedule is built
+
+The generator works like a person with a whiteboard. It walks the day from the first
+slot to the last, decides which matches play at each time, then which court each goes
+on.
+
+**Court clocks.** Each court keeps its own clock from `dayStartTime`. The walk always
+takes the earliest clock, together with every court free at that same minute, and fills
+those courts. A court then moves on by the length of the match it was given, which is
+the round's own length where `roundDurations` sets one. A court left with nothing moves
+to the next moment something could change: another court coming free, or one shortest
+remaining match length later. When every round has the same length, this is exactly a
+fixed run of slots one match length apart.
+
+A break closes the court until it ends, and the court restarts the moment the break ends,
+not at the next multiple of the match length. A lunch break ending at 12:45 loses no time
+to a 13:00 restart. A break spanning every court restarts all courts together. A break on
+one court moves only that court, so courts can run to different clocks. The slack and
+the day-spreading share are counted in matches of the default length, an estimate once
+lengths differ.
+
+**Which matches play now.** A match is a candidate when it is ready (rule 4), neither
+team is busy, and a free court accepts its division. Order within a round is free, so
+the generated fixture order counts only as the final tiebreak. Candidates are compared
+lexicographically:
+
+1. Bend cost. A match needing no bend always comes first.
+2. Overdue first: a match whose team would otherwise run over the longest wait.
+3. **Urgency**, highest first: the busiest team's remaining matches, plus the knockout
+   rounds of the division still to follow. Those teams set the finishing time.
+4. Whichever match's teams have waited longest since they last played, which spreads
+   rest evenly.
+5. Fixture order.
+
+Division is not a key. Two divisions sharing a court interleave whenever that finishes
+sooner, for example one division's match fills the court while the other's teams rest.
+
+**Which court.** Only preferences decide, each applied when switched on and in this order:
+
+1. Keep the court on the division it was already running (`groupDivisions`). 0 continues,
+   1 an idle court, 2 a changeover.
+2. Keep a pool on the court it started on (`courtAffinity`).
+3. A court reserved for this division before an open one, so the open one stays free
+   for anyone.
+4. Court order.
+
+**Spreading across days** (`spreadDays`). Each day but the last takes, at most, its
+share of the matches still to place, in proportion to its court time. The last day takes
+whatever remains. If spreading costs a fixture its place, the generator uses the
+unspread schedule instead.
+
+The priority is still lexicographic, not weighted. The one number, the escalating bend
+cost, counts bends. It is not traded against time. Generation is deterministic: the same
+input produces the same schedule.
+
+### When fixtures are still left out
+
+A fixture that can't be placed goes to `unscheduledFixtures`. The warning names the
+constraint that kept a court idle when the fixture could have used it: division,
+daily limit, rest, round order, team clash, or capacity. A refusal while another match
+filled the court anyway is not counted. Capacity was the real reason there.
 
 ## What the server validates
 

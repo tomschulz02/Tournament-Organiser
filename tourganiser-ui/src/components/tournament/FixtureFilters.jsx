@@ -14,6 +14,9 @@ export default function FixtureFilters({ value, onChange, divisions = [], rounds
 
 	return (
 		<div className="tv-filters">
+			{/* A select, like the other filters. Chips were tried and reverted
+			    (2026-11-21): they wrapped into a block that read as a second
+			    toolbar rather than a filter. */}
 			{divisions.length > 1 && (
 				<Field label="Division">
 					<select value={value.divisionId} onChange={set('divisionId')}>

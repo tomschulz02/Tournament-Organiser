@@ -6,7 +6,7 @@ application in a better state than it found it.
 Item codes (`C1`, `B7`, `F3`…) refer to `docs/gap-analysis.md`, which describes each one
 in full. This document says what to do and in what order; that one says why.
 
-Last reviewed 2026-08-29.
+Last reviewed 2026-11-14.
 
 ---
 
@@ -880,7 +880,8 @@ one shipped with a known gap, noted below.
 
 ### Help menu
 
-- ~~**Help menu redesigned as a slide-in side panel.**~~ — **done 2026-08-29.** Replaces
+- ~~**Help menu redesigned as a slide-in side panel.**~~ — **done 2026-08-29; superseded
+  2026-11-15** by the centred help modal (Release 1.1, UI polish item 2). Replaced
   the centred `.help-menu-container`/`.help-menu` modal in `App.jsx`. Right-side panel
   (`width: min(420px, 100%)`, `translateX`-based `helpPanelSlideIn` animation), a visible
   `×` close plus Escape-to-close, restructured into a sticky `.help-menu-header` and
@@ -908,3 +909,205 @@ one shipped with a known gap, noted below.
   match-number order.
 
 This closes out 1.0 scope in full.
+
+## Release 1.1
+
+Built on the `release-1.1` branch between 2026-09-10 and 2026-11-13. This section was
+written on 2026-11-14 from the standing documents, not from a scope agreed in advance —
+1.1 never had one. Each item points at the document that holds the detail.
+
+### Shipped
+
+**Collaborators**
+
+- ~~**Editors**~~ — **done 2026-09-24.** `tournament_editors` grants result entry on one
+  tournament, added by email or username with no invite step; `fixtures.entered_by`
+  records who wrote a result. Suggestions search usernames only, never emails.
+- ~~**Three roles**~~ — **done 2026-11-04.** Scorer, Match Manager and Co-organiser, with
+  `api/src/utils/tournamentPermissions.js` as the one source of truth and every endpoint
+  tested against every role. Profile gained "Collaborating On". See `docs/decisions.md`,
+  "Extension: collaborator roles replace the owner checks".
+
+**Ranking, placements and pool draws**
+
+- ~~**Configurable ranking basis**~~ — **done 2026-09-24** as `divisions.ranking_basis`,
+  then **superseded 2026-11-13** by full ranking rules in `state.rankingRules`: a method
+  plus an ordered list of tiebreak deciders, seeding always last. The column is now a
+  fallback only and nothing writes it. See `docs/decisions.md`, "Ranking Rules Live In
+  Division State".
+- ~~**Placement matches**~~ — **done 2026-09-24.** `divisions.placement_depth`; matches
+  below 4th are extra groups inside the existing knockout rounds. Final only (no
+  3rd-place playoff) was added on 2026-11-13 as `placement_depth = 1`.
+- ~~**Pool draws**~~ — **done 2026-11-13.** Snake (default), Straight or Seeded pots, as
+  `state.poolDraw`, chosen at creation and in Settings. See `docs/tournament-rules.md`,
+  "Pool Draw".
+
+**Schedule maker**
+
+- ~~**The grid is the organiser's**~~ — **done 2026-09-10.** `slotMinutes` only rules the
+  board; a fixture is drawn at its own start and length, and the rest minimum is its own
+  number of minutes.
+- ~~**Calendar behaviour**~~ — **done 2026-11-04.** Fixed scale, 5-minute snapping,
+  create and resize by pointer, renamed controls, one undo stack. The printed grid draws
+  time to scale. See `docs/decisions.md`, "The Schedule Maker Works Like A Calendar".
+
+**Tournament view**
+
+- ~~**Redesign with one Overview for every role**~~ — **done 2026-11-08.** Same tabs for
+  everyone; the viewer's role changes only the order and prominence of the Overview's
+  sections. See `DESIGN.md`, "Tournament view", and `docs/decisions.md`.
+
+**From the 2026-10-22 review** (`docs/review-2026-10-22.md`)
+
+- ~~**A cancelled or drawn knockout match corrupts progression**~~ (priority 1) — **fixed
+  2026-10-23.** A cancelled knockout match is a double forfeit and a knockout match
+  cannot end level.
+- ~~**CSRF exposure**~~ (priority 2) — closed by `api/src/middleware/csrf.js`.
+- ~~**No server-side size limits**~~ (priority 8) — **fixed 2026-10-23**, in
+  `api/src/config/limits.js`.
+- ~~**Performance and live updates**~~ (priorities 4, 5, 9, 10) — **built 2026-10-23.**
+  The page stays on screen while it refetches, CORS preflights are cached, Discover
+  selects six columns, a 304 is answered before the payload is built, an Ongoing
+  tournament polls every 20 seconds, and only GET is retried. Not yet closed — see below.
+- ~~**"End Tournament" misdescribes itself**~~ (priority 7) — fixed, confirmed in the
+  code 2026-11-14. The confirmation, the Settings status note and the help text all say
+  results can still be corrected, which is what the server does.
+- ~~**The round-complete banner opens the wrong division**~~ (priority 11) — fixed,
+  confirmed in the code 2026-11-14. `RoundCompleteBanner` names each division that can
+  progress and opens Standings on that division.
+
+**Results exports**
+
+- ~~**Printable results**~~ — **done 2026-11-14.** Fixture results (following the tab's
+  filters), final results, and a full results pack with a cover, on
+  `/tournaments/view/:id/results/:kind`. Browser print, organiser roles only. See
+  `docs/decisions.md`, "Results Exports Are Fixed Pages Built From Row Budgets".
+
+### Outstanding before release
+
+- **The performance work's post-deploy checks.** `docs/handover-performance.md`, section
+  7: a browser 304 is about one round trip, Discover is a few kilobytes, and a second
+  score save within two hours sends no OPTIONS request (a normal browser, "Disable cache"
+  off). Delete the handover once they pass.
+- **Whether `tournaments.last_update` is nullable**, carried over from Phase 5. The
+  statements are in `docs/database.md`. Costs caching, not correctness.
+
+### UI polish before release
+
+Asked for on 2026-11-15, to be done before 1.1 goes to production. Recorded as asked;
+nothing here has been scoped against the code yet. Each item needs a handover document
+(see `CLAUDE.md`) before it is built, and the help and What's new items touch shared UI,
+so they are Medium Risk at least. More items may be added.
+
+1. ~~**Less text by default.**~~ — **done 2026-11-15** with item 2 (`docs/decisions.md`,
+   "Help Is A Modal Of Topics"). Detailed explanations are fine, but they should not be on
+   screen by default. The worst case is the collaborators section of Settings, with its
+   large permissions table; the problem is app-wide. Long explanations move into the help
+   (item 2) and the page keeps a short label plus a help button. This depends on item 2.
+
+2. ~~**Help redesign.**~~ — **done 2026-11-15**, media included (`docs/decisions.md`,
+   "Help Is A Modal Of Topics"). Six media items were left uncaptured on purpose; that
+   entry lists them.
+   - *Contextual help buttons inside pages.* Besides the floating help button and the
+     existing contextual help, pages get small in-place help buttons ("?" or a short
+     question such as "What do these roles mean?") that open the help **at a specific
+     section** and scroll to it. Example: the permissions table leaves Settings and
+     becomes part of the Settings help topic; the add-collaborator area gets a button
+     that opens that topic scrolled to the table.
+   - *A centred modal replaces the slide-in side panel* (decided 2026-11-15). This
+     reverses the 2026-08-29 side-panel design under "Help menu" above.
+   - *Walkthroughs, not walls of text.* Each feature is explained like a short
+     walkthrough, using images, GIFs and icons alongside the text.
+   - *Media:* Claude drafts screenshots and GIFs from the test instance with test data;
+     the user reviews them and replaces any they want to.
+
+3. ~~**"What's new" popup.**~~ — **done 2026-11-15** (`docs/decisions.md`, "What's New
+   Is Keyed To A Release"). The release identifier is `release` in
+   `tourganiser-ui/src/whatsNew.js`; it can be reopened from the help's topic list.
+   - A modal shown after each update or release, one slide per major change or
+     addition, each with an explanation and pictures or GIFs (same media arrangement as
+     item 2).
+   - Appears on whichever page the visitor lands on first: the home page, a direct link
+     to a tournament, or anywhere else.
+   - Shown to **everyone**, including first-time visitors (decided 2026-11-15).
+   - A "Don't show this again" toggle hides it until the next release. That choice is
+     stored in local storage against the release it was dismissed for.
+   - Without the toggle, closing it hides it for the rest of the browser session only
+     (session storage), and it returns in the next session (decided 2026-11-15).
+   - Open detail: the release identifier the popup compares against does not exist yet;
+     the handover must decide where it lives.
+
+4. ~~**Better buttons.**~~ — **done 2026-11-15** (its handover is deleted).
+   Every text-styled action from that handover's audit is an outlined button, with icons
+   where they are unambiguous. Exports read "Final results" and "Results pack" with a
+   download icon. The print schedule and all three grid/list toggles are icon-only.
+   *Revised 2026-11-21:* in the Fixtures & Schedule toolbar, View/Print schedule, Download
+   results and Print all scoresheets sit behind one three-dots "More actions" button
+   (`components/tournament/ToolbarMenu.jsx`), where they are labelled menu items with
+   icons. When only one of them applies (a viewer gets only the print, and before a
+   schedule exists the organiser gets only the export), it shows directly as its own icon
+   button, with no menu. The button shares one line with Create/Edit Schedule, which fills
+   the rest. The division filter there went back from chips to a dropdown.
+   Team and collaborator Edit/Remove are icon-only. Scoresheet cards are chosen by
+   clicking the card, with a "Clear selection" button. New `components/IconTooltip.jsx`
+   names icon-only controls on hover, keyboard focus and long-press. Original request:
+   Actions that look like underlined links become real buttons, and
+   icons replace words where the icon is unambiguous. Examples: the results export and
+   print schedule links (print schedule becomes a print icon), and the schedule's
+   grid/list toggle (icons instead of the words). Icons need accessible labels or
+   tooltips.
+
+5. **Wording changes.** The user is making these by hand. Listed here only so they are
+   tracked with the rest; Claude does not act on this item.
+
+6. ~~**Randomised matchups for limited round robin.**~~ — **done 2026-11-15.** Chosen at
+   creation and in Settings → Divisions (with Reshuffle), locked at the start, stored as
+   `state.matchupDraw`. See `docs/tournament-rules.md`, "Matchups (limited round robin)".
+   *(added 2026-11-15)* When a round
+   robin limits games per team (`round_robin_mode: 'limited'`), the pairs come from
+   `generatePartialRoundRobinPairs` (`api/src/services/fixtures.service.js`): a circulant
+   graph over the teams *in seed order*, so each team plays its neighbours by seed. That
+   stays the default. A new toggle randomises the matchups instead.
+   - Probably the cheapest correct way: shuffle the team order before the same circulant
+     construction. That keeps the g-regular guarantee and the existing parity rules.
+   - Fixture generation is Medium Risk. The toggle needs a home in the payload and in
+     division state, and `docs/division-state.md` would need updating.
+   - Settled 2026-11-15: offered at creation and in Settings; changing it rebuilds that
+     division's fixtures and unschedules them, like the pool draw.
+
+7. ~~**Division colour on schedule maker fixture cards.**~~ — **done 2026-11-21**
+   (`docs/decisions.md`, "A Division Is A Tint, Not A Dot"). Board cards, and the editor's
+   fixture pills, take a tint of their division's colour. Pools are told apart by a letter
+   badge. *(added 2026-11-15)* Cards on the
+   schedule maker's board drop the default blue background for a background in their
+   division's colour, keeping the left border as an accent. Colours already come from
+   `divisionColorStyle` (`tourganiser-ui/src/utils/divisionColors.js`, applied in
+   `ScheduleMakerModal.jsx` and `schedule-maker.css`). The background must stay readable
+   in both themes.
+   - **Open, to discuss:** how to tell pools within one division apart. Candidates: a
+     pool letter badge on the card; a lighter or darker shade of the division hue for
+     each pool; a pattern such as stripes on alternate pools; varying the accent
+     border's style or width per pool. These can be combined, e.g. a badge plus shades.
+
+8. ~~**Faint division background in the Fixtures & Schedule tab.**~~ — **done 2026-11-21**
+   (same decision). Rows take a faint division tint, and the division dot is gone.
+   *(added 2026-11-15)* The
+   coloured division dot in fixture rows (`FixtureRow.jsx`, which only shows it in a
+   multi-division tournament) is replaced by a faint background tint in the division's
+   colour. Reason: a status dot next to a division dot makes the two hard to tell apart.
+   Use the same approach as item 7 so the two views look the same.
+
+### Not in 1.1
+
+Still open from the review and recorded in `docs/future-features.md` or
+`docs/known-limitations.md`; none has been scoped into this release:
+
+- Editing a tournament's name, dates, location and description after creation
+  (priority 3).
+- A first-class forfeit or withdrawal (priority 6).
+- Forgot password, change email, delete account, and a server-side password policy
+  (priority 12).
+- The server-side gaps in `createTournament` listed under Request Size Limits.
+
+The missing match context in the score dialog, from priority 5, was not checked against
+the code when this section was written.

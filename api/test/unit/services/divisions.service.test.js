@@ -43,6 +43,7 @@ vi.mock("../../../src/repositories/tournament.repository.js", () => ({
 
 const {
     divisionService,
+    carryStateSettings,
     generateDivisionDetails,
     createLeagueState,
     createClassicState,
@@ -60,6 +61,11 @@ const { divisionsRepository } = await import("../../../src/repositories/division
 const { fixturesRepository } = await import("../../../src/repositories/fixtures.repository.js");
 const { tournamentRepository } = await import("../../../src/repositories/tournament.repository.js");
 const { dbMock, resetDbMock, clientSql } = await import("../../helpers/dbMock.js");
+const { MAX_TEAMS_PER_DIVISION, MAX_ROUND_ROBIN_LEGS, MAX_FIXTURES_PER_DIVISION } =
+    await import("../../../src/config/limits.js");
+
+// n distinct team entries, for the caps.
+const teamList = (n) => Array.from({ length: n }, (_, index) => ({ name: `Team ${index + 1}` }));
 
 beforeEach(() => {
     uuidState.next = 0;
@@ -216,6 +222,42 @@ describe("createLeagueState", () => {
             teams.forEach((id) => expect(playedAgainst.get(id).size).toBe(3));
         });
 
+        it("pairs in seed order by default and stores no matchup draw", () => {
+            const teams = ["a", "b", "c", "d", "e", "f", "g", "h"];
+            const state = createLeagueState(teams, 8, { mode: "limited", gamesPerTeam: 2, matchupDraw: { method: "SEED" } });
+
+            expect(state).not.toHaveProperty("matchupDraw");
+            // Distance 1 around the seed order: each team meets its neighbours.
+            expect(state.rounds[0].pairs).toEqual(teams.map((team, index) => [team, teams[(index + 1) % 8]]));
+            expect(state).toEqual(createLeagueState(teams, 8, { mode: "limited", gamesPerTeam: 2 }));
+        });
+
+        it("shuffles only the pairing input for a random draw, repeatably", () => {
+            const teams = ["a", "b", "c", "d", "e", "f", "g", "h"];
+            const random = (seed) => createLeagueState(teams, 8, {
+                mode: "limited",
+                gamesPerTeam: 3,
+                matchupDraw: { method: "RANDOM", seed }
+            });
+            const seeded = createLeagueState(teams, 8, { mode: "limited", gamesPerTeam: 3 });
+
+            const state = random(7);
+            expect(state.teams).toEqual(teams);
+            expect(state.rounds[0].groups).toEqual([teams]);
+            expect(state.matchupDraw).toEqual({ method: "RANDOM", seed: 7 });
+            expect(state.rounds[0].pairs).not.toEqual(seeded.rounds[0].pairs);
+            expect(random(7).rounds[0].pairs).toEqual(state.rounds[0].pairs);
+            expect(random(8).rounds[0].pairs).not.toEqual(state.rounds[0].pairs);
+
+            const { fixtures } = generateFixtures(state.rounds);
+            const games = new Map(teams.map((id) => [id, 0]));
+            fixtures.forEach((fixture) => {
+                games.set(fixture.team1, games.get(fixture.team1) + 1);
+                games.set(fixture.team2, games.get(fixture.team2) + 1);
+            });
+            teams.forEach((id) => expect(games.get(id)).toBe(3));
+        });
+
         it("propagates the realisability error for an invalid (n, g) pair", () => {
             // 7 teams can only take an even games-per-team — see docs/division-state.md.
             expect(() => createLeagueState(["a", "b", "c", "d", "e", "f", "g"], 7, { mode: "limited", gamesPerTeam: 3 }))
@@ -232,11 +274,42 @@ describe("leagueConfigFromPayload", () => {
 
     it("reads a limited-mode payload", () => {
         expect(leagueConfigFromPayload({ round_robin_mode: "limited", games_per_team: 4 }))
-            .toEqual({ mode: "limited", gamesPerTeam: 4 });
+            .toEqual({ mode: "limited", gamesPerTeam: 4, matchupDraw: { method: "SEED" } });
+    });
+
+    it("gives a random limited League a seeded matchup draw", () => {
+        const config = leagueConfigFromPayload({ round_robin_mode: "limited", games_per_team: 4, matchup_draw: "RANDOM" });
+
+        expect(config.matchupDraw.method).toBe("RANDOM");
+        expect(Number.isInteger(config.matchupDraw.seed)).toBe(true);
+        expect(leagueConfigFromPayload({ round_robin_mode: "limited", games_per_team: 4, matchup_draw: "SEED" }).matchupDraw)
+            .toEqual({ method: "SEED" });
+    });
+
+    it("refuses random matchups outside limited mode, and an unknown matchup draw", () => {
+        expect(() => leagueConfigFromPayload({ round_robin_mode: "legs", matchup_draw: "RANDOM" }))
+            .toThrow(expect.objectContaining({ code: "MATCHUP_DRAW_NOT_AVAILABLE", status: 400 }));
+        expect(() => leagueConfigFromPayload({ matchup_draw: "RANDOM" }))
+            .toThrow(expect.objectContaining({ code: "MATCHUP_DRAW_NOT_AVAILABLE" }));
+        expect(leagueConfigFromPayload({ round_robin_mode: "legs", matchup_draw: "SEED" })).toEqual({ mode: "legs", legs: 1 });
+        expect(() => leagueConfigFromPayload({ round_robin_mode: "limited", games_per_team: 2, matchup_draw: "SHUFFLE" }))
+            .toThrow(expect.objectContaining({ code: "INVALID_MATCHUP_DRAW", status: 400 }));
     });
 
     it("defaults legs to 1 when absent from a legs-mode payload", () => {
         expect(leagueConfigFromPayload({ round_robin_mode: "legs" })).toEqual({ mode: "legs", legs: 1 });
+    });
+
+    // The client caps at the same number (divisionFormats.js); the server used to
+    // take any count it was sent.
+    it("accepts the leg cap and refuses one more, rather than clamping", () => {
+        expect(leagueConfigFromPayload({ round_robin_mode: "legs", round_robin_legs: MAX_ROUND_ROBIN_LEGS }))
+            .toEqual({ mode: "legs", legs: MAX_ROUND_ROBIN_LEGS });
+
+        expect(() => leagueConfigFromPayload({ round_robin_mode: "legs", round_robin_legs: MAX_ROUND_ROBIN_LEGS + 1 }))
+            .toThrow(expect.objectContaining({ code: "TOO_MANY_LEGS", status: 400 }));
+        expect(() => leagueConfigFromPayload({ round_robin_mode: "legs", round_robin_legs: "1000" }))
+            .toThrow(`A league can have at most ${MAX_ROUND_ROBIN_LEGS} legs`);
     });
 
     it("returns undefined for a payload naming neither mode, so createLeagueState defaults to one cycle", () => {
@@ -256,7 +329,16 @@ describe("leagueConfigFromState", () => {
         // 8 teams, g=3 -> 12 games; a full cycle would be 28.
         const state = { rounds: [{ ...makeLeagueRound("Round Robin"), totalGames: 12 }] };
 
-        expect(leagueConfigFromState(state, 8)).toEqual({ mode: "limited", gamesPerTeam: 3 });
+        expect(leagueConfigFromState(state, 8)).toEqual({ mode: "limited", gamesPerTeam: 3, matchupDraw: { method: "SEED" } });
+    });
+
+    it("reads a stored random matchup draw back for limited mode", () => {
+        const state = {
+            rounds: [{ ...makeLeagueRound("Round Robin"), totalGames: 12 }],
+            matchupDraw: { method: "RANDOM", seed: 9 }
+        };
+
+        expect(leagueConfigFromState(state, 8).matchupDraw).toEqual({ method: "RANDOM", seed: 9 });
     });
 
     it("reads legs mode (1 leg) from a single full-cycle round", () => {
@@ -488,6 +570,85 @@ describe("divisionService.createDivision", () => {
         expect(fixturesRepository.createFixture).toHaveBeenCalledTimes(4);
     });
 
+    it("stores a random matchup draw for a limited League", async () => {
+        await divisionService.createDivision(
+            { ...details(), type: "league", round_robin_mode: "limited", games_per_team: 2, matchup_draw: "RANDOM" },
+            "tour-1",
+            "user-1",
+            dbMock.client
+        );
+
+        const [, , division] = divisionsRepository.createDivision.mock.calls[0];
+        expect(division.state.matchupDraw.method).toBe("RANDOM");
+        expect(division.state.teams).toEqual(TEAM_IDS);
+        expect(fixturesRepository.createFixture).toHaveBeenCalledTimes(4);
+    });
+
+    it("refuses random matchups for a Classic division before writing anything", async () => {
+        await expect(divisionService.createDivision(
+            { ...details(), matchup_draw: "RANDOM" },
+            "tour-1",
+            "user-1",
+            dbMock.client
+        )).rejects.toMatchObject({ code: "MATCHUP_DRAW_NOT_AVAILABLE", status: 400 });
+        expect(divisionsRepository.createDivision).not.toHaveBeenCalled();
+
+        await expect(divisionService.createDivision(
+            { ...details(), matchup_draw: "SHUFFLE" },
+            "tour-1",
+            "user-1",
+            dbMock.client
+        )).rejects.toMatchObject({ code: "INVALID_MATCHUP_DRAW" });
+    });
+
+    it("refuses more teams than the cap before writing anything", async () => {
+        const teams = teamList(MAX_TEAMS_PER_DIVISION + 1);
+
+        await expect(divisionService.createDivision(
+            { ...details(), teams, num_teams: teams.length },
+            "tour-1",
+            "user-1",
+            dbMock.client
+        )).rejects.toMatchObject({ code: "TOO_MANY_TEAMS", status: 400 });
+
+        expect(divisionsRepository.createDivision).not.toHaveBeenCalled();
+        expect(divisionsRepository.createTeam).not.toHaveBeenCalled();
+    });
+
+    // No single input bounds the fixture count. A single round robin on 64 teams
+    // is within the team and leg caps and is 2016 matches.
+    it("refuses a structure that would generate more fixtures than the cap, before writing anything", async () => {
+        const teams = teamList(64);
+
+        await expect(divisionService.createDivision(
+            { ...details(), type: "league", teams, num_teams: teams.length, round_robin_mode: "legs", round_robin_legs: 1 },
+            "tour-1",
+            "user-1",
+            dbMock.client
+        )).rejects.toMatchObject({
+            code: "TOO_MANY_FIXTURES",
+            status: 400,
+            message: `This would create more than ${MAX_FIXTURES_PER_DIVISION} matches in one division`
+        });
+
+        expect(divisionsRepository.createDivision).not.toHaveBeenCalled();
+        expect(fixturesRepository.createFixture).not.toHaveBeenCalled();
+    });
+
+    it("accepts a structure just under the fixture cap", async () => {
+        // 63 teams, one leg: 63 * 62 / 2 = 1953 matches.
+        const teams = teamList(63);
+
+        await divisionService.createDivision(
+            { ...details(), type: "league", teams, num_teams: teams.length, round_robin_mode: "legs", round_robin_legs: 1 },
+            "tour-1",
+            "user-1",
+            dbMock.client
+        );
+
+        expect(fixturesRepository.createFixture).toHaveBeenCalledTimes(1953);
+    });
+
     it("rejects an entry carrying no name", async () => {
         // teams.name is NOT NULL, so this would otherwise surface as a 500.
         await expect(divisionService.createDivision(
@@ -660,6 +821,13 @@ describe("validateTeamNames", () => {
     it("accepts an empty list, which is a division with no teams yet", () => {
         expect(validateTeamNames([])).toEqual([]);
     });
+
+    it("accepts the team cap and refuses one more", () => {
+        expect(validateTeamNames(teamList(MAX_TEAMS_PER_DIVISION))).toHaveLength(MAX_TEAMS_PER_DIVISION);
+
+        expect(() => validateTeamNames(teamList(MAX_TEAMS_PER_DIVISION + 1)))
+            .toThrow(`A division can have at most ${MAX_TEAMS_PER_DIVISION} teams`);
+    });
 });
 
 describe("readTeamEntries", () => {
@@ -677,6 +845,13 @@ describe("readTeamEntries", () => {
     it("refuses the same id twice", () => {
         expect(() => readTeamEntries([{ id: "t1", name: "Aces" }, { id: "t1", name: "Bears" }], ["t1"]))
             .toThrow("A team appears more than once");
+    });
+
+    // The edit path's entry point, so the cap holds for every team edit and not
+    // only for creation.
+    it("applies the team cap", () => {
+        expect(() => readTeamEntries(teamList(MAX_TEAMS_PER_DIVISION + 1), []))
+            .toThrow(expect.objectContaining({ code: "TOO_MANY_TEAMS" }));
     });
 });
 
@@ -918,6 +1093,48 @@ describe("divisionService.updateDivision", () => {
             expect(result.fixtures).toBeGreaterThan(0);
         });
 
+        it("keeps a random League's matchup seed and follows the new seed order", async () => {
+            divisionsRepository.getDivisionWithOwner.mockResolvedValue(division({
+                type: "League",
+                state: {
+                    teams: [...STORED],
+                    rounds: [{ ...makeLeagueRound("Round Robin"), totalGames: 4 }],
+                    currentRound: 0,
+                    matchupDraw: { method: "RANDOM", seed: 11 }
+                }
+            }));
+
+            await divisionService.updateDivision("div-1", "user-1", body(reordered(), { num_groups: 1 }));
+
+            const [, state] = divisionsRepository.replaceState.mock.calls[0];
+            expect(state.teams).toEqual(["t3", "t1", "t2", "t4"]);
+            expect(state.matchupDraw).toEqual({ method: "RANDOM", seed: 11 });
+            expect(fixturesRepository.createFixture).toHaveBeenCalledTimes(4);
+        });
+
+        // Generation knows nothing of the settings kept in state, so a reorder
+        // used to drop the chosen colour. They are carried across.
+        it("keeps the colour and the ranking rules the old state held", async () => {
+            const stored = division();
+            const rankingRules = { method: "wins", wins: "sets", tiebreakers: ["HEAD_TO_HEAD"] };
+            stored.state = { ...stored.state, color: "accent-7", rankingRules };
+            divisionsRepository.getDivisionWithOwner.mockResolvedValue(stored);
+
+            await divisionService.updateDivision("div-1", "user-1", body(reordered()));
+
+            const [, state] = divisionsRepository.replaceState.mock.calls[0];
+            expect(state.color).toBe("accent-7");
+            expect(state.rankingRules).toEqual(rankingRules);
+            expect(state.teams).toEqual(["t3", "t1", "t2", "t4"]);
+        });
+
+        it("adds no setting keys when the old state held none", async () => {
+            await divisionService.updateDivision("div-1", "user-1", body(reordered()));
+
+            const [, state] = divisionsRepository.replaceState.mock.calls[0];
+            expect(Object.keys(state).sort()).toEqual(["currentRound", "rounds", "teams"]);
+        });
+
         // replaceState writes to `divisions`, which does carry last_update, so
         // the stamp rides on that statement rather than on touchDivision.
         it("moves the division's stamp through the state write itself", async () => {
@@ -1045,6 +1262,20 @@ describe("divisionService.updateDivision", () => {
     });
 
     describe("the rebuild path", () => {
+        it("keeps the colour and the ranking rules the old state held", async () => {
+            const stored = division();
+            const rankingRules = { method: "wins", wins: "sets", tiebreakers: ["HEAD_TO_HEAD"] };
+            stored.state = { ...stored.state, color: "accent-7", rankingRules };
+            divisionsRepository.getDivisionWithOwner.mockResolvedValue(stored);
+
+            await divisionService.updateDivision("div-1", "user-1", body(unchanged().slice(0, 3), { num_groups: 1 }));
+
+            const [, state] = divisionsRepository.replaceState.mock.calls[0];
+            expect(state.color).toBe("accent-7");
+            expect(state.rankingRules).toEqual(rankingRules);
+            expect(state.teams).toEqual(["t1", "t2", "t3"]);
+        });
+
         it("removes a team and regenerates the division around the rest", async () => {
             const teams = unchanged().slice(0, 3);
             fixturesRepository.deleteByDivisionId.mockResolvedValue(["f1", "f2"]);
@@ -1148,6 +1379,28 @@ describe("divisionService.updateDivision", () => {
             // 5 teams at g=2: every team plays 2 games -> 5 fixtures, not the 10
             // a full cycle would give — confirms the carried-over g (not reset
             // to a full cycle) was reapplied against the new team count.
+            expect(fixturesRepository.createFixture).toHaveBeenCalledTimes(5);
+        });
+
+        // The matchup draw is read back from state the same way, so the new team
+        // list is paired from the stored seed rather than a new one.
+        it("keeps a random League's matchup seed across a rebuild", async () => {
+            divisionsRepository.getDivisionWithOwner.mockResolvedValue(division({
+                type: "League",
+                state: {
+                    teams: STORED,
+                    rounds: [{ ...makeLeagueRound("Round Robin"), totalGames: 4 }],
+                    currentRound: 0,
+                    matchupDraw: { method: "RANDOM", seed: 11 }
+                }
+            }));
+
+            const teams = [...unchanged(), { name: "Eagles" }];
+            await divisionService.updateDivision("div-1", "user-1", body(teams, { num_groups: 1, knockout_teams: 2 }));
+
+            const [, state] = divisionsRepository.replaceState.mock.calls[0];
+            expect(state.matchupDraw).toEqual({ method: "RANDOM", seed: 11 });
+            expect(state.teams.slice(0, 4)).toEqual(STORED);
             expect(fixturesRepository.createFixture).toHaveBeenCalledTimes(5);
         });
 
@@ -1519,4 +1772,165 @@ describe("divisionService.updateDivisionColour", () => {
             expect(divisionsRepository.updateStateColor).not.toHaveBeenCalled();
         }
     );
+});
+
+describe("carryStateSettings", () => {
+    it("copies the setting keys and nothing else", () => {
+        const old = { teams: ["a"], rounds: [1], currentRound: 3, color: "accent-2", rankingRules: { method: "wins" } };
+        const fresh = { teams: ["b"], rounds: [], currentRound: 0 };
+
+        expect(carryStateSettings(old, fresh)).toEqual({ ...fresh, color: "accent-2", rankingRules: { method: "wins" } });
+        expect(fresh).toEqual({ teams: ["b"], rounds: [], currentRound: 0 });
+    });
+
+    it("returns the new state as it is when there was no old one", () => {
+        expect(carryStateSettings(null, { teams: [] })).toEqual({ teams: [] });
+    });
+});
+
+// The pool draw — docs/tournament-rules.md, "Pool Draw". The draws themselves
+// are covered in test/unit/utils/poolDraw.test.js; this is where one is chosen,
+// stored and kept.
+describe("the pool draw", () => {
+    const twelve = Array.from({ length: 12 }, (_, index) => `t${index + 1}`);
+    const poolsOf = (state) => state.rounds[0].groups;
+
+    describe("createClassicState", () => {
+        it("is byte-identical to the snake when no draw, or a snake draw, is given", () => {
+            const plain = JSON.stringify(createClassicState(twelve, 12, 3, 4));
+
+            expect(JSON.stringify(createClassicState(twelve, 12, 3, 4, null, { method: "SNAKE" }))).toBe(plain);
+            expect(JSON.parse(plain)).not.toHaveProperty("poolDraw");
+            expect(poolsOf(JSON.parse(plain))).toEqual(populateGroups(3, twelve));
+        });
+
+        it("draws straight pools and records the method", () => {
+            const state = createClassicState(twelve, 12, 3, 4, null, { method: "STRAIGHT" });
+
+            expect(state.poolDraw).toEqual({ method: "STRAIGHT" });
+            expect(poolsOf(state)).toEqual([twelve.slice(0, 4), twelve.slice(4, 8), twelve.slice(8, 12)]);
+        });
+
+        it("draws pots from the seed and records both", () => {
+            const state = createClassicState(twelve, 12, 3, 4, null, { method: "POTS", seed: 11 });
+
+            expect(state.poolDraw).toEqual({ method: "POTS", seed: 11 });
+            expect(poolsOf(state).map((pool) => pool[0])).toEqual(["t1", "t2", "t3"]);
+            expect(poolsOf(state)).toEqual(poolsOf(createClassicState(twelve, 12, 3, 4, null, { method: "POTS", seed: 11 })));
+        });
+
+        it("leaves the knockout rounds exactly as the snake's", () => {
+            const knockout = (poolDraw) => createClassicState(twelve, 12, 3, 8, 5, poolDraw).rounds.slice(1);
+
+            expect(knockout({ method: "POTS", seed: 3 })).toEqual(knockout(undefined));
+            expect(knockout({ method: "STRAIGHT" })).toEqual(knockout(undefined));
+        });
+    });
+
+    describe("on creation", () => {
+        const details = (overrides = {}) => ({
+            name: "Division A",
+            type: "classic",
+            teams: twelve.map((name) => ({ name })),
+            num_teams: 12,
+            num_groups: 3,
+            knockout_teams: 4,
+            ...overrides
+        });
+
+        const createdState = async (overrides) => {
+            await divisionService.createDivision(details(overrides), "tour-1", "user-1", dbMock.client);
+
+            return divisionsRepository.createDivision.mock.calls[0][2].state;
+        };
+
+        it("defaults to a snake draw and writes no key", async () => {
+            expect(await createdState()).not.toHaveProperty("poolDraw");
+        });
+
+        it("stores a straight draw", async () => {
+            const state = await createdState({ pool_draw: "STRAIGHT" });
+
+            expect(state.poolDraw).toEqual({ method: "STRAIGHT" });
+            expect(poolsOf(state)[0]).toEqual(state.teams.slice(0, 4));
+        });
+
+        it("gives a pots draw a seed", async () => {
+            const state = await createdState({ pool_draw: "POTS" });
+
+            expect(state.poolDraw.method).toBe("POTS");
+            expect(Number.isInteger(state.poolDraw.seed)).toBe(true);
+        });
+
+        it("refuses an unknown draw before writing anything", async () => {
+            await expect(divisionService.createDivision(details({ pool_draw: "MANUAL" }), "tour-1", "user-1", dbMock.client))
+                .rejects.toMatchObject({ code: "INVALID_POOL_DRAW", status: 400 });
+            expect(divisionsRepository.createDivision).not.toHaveBeenCalled();
+        });
+
+        it("ignores the draw on a League division", async () => {
+            const state = await createdState({ type: "league", pool_draw: "MANUAL" });
+
+            expect(state).not.toHaveProperty("poolDraw");
+        });
+    });
+
+    describe("on a reorder and a rebuild", () => {
+        const stored = (poolDraw, extra = {}) => ({
+            id: "div-1",
+            tournament_id: "tour-1",
+            name: "Division A",
+            type: "Classic",
+            state: { ...createClassicState(twelve, 12, 3, 4, null, poolDraw), ...extra },
+            created_by: "user-1",
+            tournament_status: "Not Started"
+        });
+
+        const entries = (ids) => ids.map((id) => ({ id, name: id.toUpperCase() }));
+        const body = (teams) => ({ teams, num_groups: 3, knockout_teams: 4 });
+        const swapped = () => [twelve[1], twelve[0], ...twelve.slice(2)];
+
+        const writtenState = () => divisionsRepository.replaceState.mock.calls.at(-1)[1];
+
+        beforeEach(() => {
+            divisionsRepository.getTeamsByIds.mockResolvedValue(twelve.map((id) => ({ id, name: id.toUpperCase() })));
+        });
+
+        it("writes no draw key when a snake division is reordered", async () => {
+            divisionsRepository.getDivisionWithOwner.mockResolvedValue(stored(undefined));
+
+            await divisionService.updateDivision("div-1", "user-1", body(entries(swapped())));
+
+            expect(writtenState()).not.toHaveProperty("poolDraw");
+            expect(poolsOf(writtenState())).toEqual(populateGroups(3, swapped()));
+        });
+
+        it("keeps a pots draw and its seed, so reordering back restores the pools", async () => {
+            const division = stored({ method: "POTS", seed: 2024 }, { color: "accent-3" });
+            divisionsRepository.getDivisionWithOwner.mockResolvedValue(division);
+
+            await divisionService.updateDivision("div-1", "user-1", body(entries(swapped())));
+            const reordered = writtenState();
+
+            expect(reordered.poolDraw).toEqual({ method: "POTS", seed: 2024 });
+            expect(reordered.color).toBe("accent-3");
+            expect(poolsOf(reordered)).not.toEqual(poolsOf(division.state));
+
+            divisionsRepository.getDivisionWithOwner.mockResolvedValue({ ...division, state: reordered });
+            await divisionService.updateDivision("div-1", "user-1", body(entries(twelve)));
+
+            expect(poolsOf(writtenState())).toEqual(poolsOf(division.state));
+            expect(writtenState().poolDraw).toEqual({ method: "POTS", seed: 2024 });
+        });
+
+        it("keeps the draw and the colour through a rebuild", async () => {
+            divisionsRepository.getDivisionWithOwner.mockResolvedValue(stored({ method: "STRAIGHT" }, { color: "accent-9" }));
+
+            await divisionService.updateDivision("div-1", "user-1", body(entries(twelve.slice(0, 11))));
+
+            expect(writtenState().poolDraw).toEqual({ method: "STRAIGHT" });
+            expect(writtenState().color).toBe("accent-9");
+            expect(poolsOf(writtenState()).flat()).toEqual(twelve.slice(0, 11));
+        });
+    });
 });

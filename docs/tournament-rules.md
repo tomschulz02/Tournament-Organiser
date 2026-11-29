@@ -50,6 +50,65 @@ Division state references Team IDs.
 
 Fixtures are stored separately and referenced by ID.
 
+## Pool Draw
+
+How a Classic division's seeds are placed into its pools. Chosen per division when it is
+created, and changeable in Settings until the tournament starts. League divisions have no
+pools and no draw. There is no manual draw: an organiser shapes pools by reordering seeds.
+
+Every draw produces **the same pool sizes**, the ones the snake gives for that team and
+pool count. Only which seed lands in which pool differs. With `n` pools:
+
+- **Snake** (the default). Seeds are dealt across the pools and back again: row 1 goes
+  A → last pool, row 2 comes back last pool → A, and so on. This is `populateGroups`.
+- **Straight.** Consecutive seeds fill one pool at a time: pool A takes the top seeds up to
+  its size, pool B the next, and so on.
+- **Seeded pots.** Pot *k* is seeds `(k−1)·n + 1` to `k·n`. Pot 1 goes one team per pool in
+  seed order, so seed 1 is in pool A. Every later pot is drawn at random into the pools,
+  one team per pool. A short last pot is drawn into the pools the snake makes larger.
+
+Worked example, 12 teams in 3 pools (numbers are seeds):
+
+| Draw | Pool A | Pool B | Pool C |
+|---|---|---|---|
+| Snake | 1 6 7 12 | 2 5 8 11 | 3 4 9 10 |
+| Straight | 1 2 3 4 | 5 6 7 8 | 9 10 11 12 |
+| Seeded pots | 1, then one each of 4–6, 7–9, 10–12 | 2, then one each of 4–6, 7–9, 10–12 | 3, then one each of 4–6, 7–9, 10–12 |
+
+One possible pots result is A 1 5 9 10 / B 2 6 7 12 / C 3 4 8 11.
+
+**A pots draw is kept until Redraw.** The random choices come from a seed number stored
+with the division (`state.poolDraw.seed`, see `docs/division-state.md`). Reordering seeds,
+or adding and removing teams, re-applies the same choices to the new pots: it does not
+reshuffle. Only **Redraw** in Settings makes a new seed number. Changing the draw or
+redrawing regenerates the division's pools and fixtures exactly as a seed reorder does, so
+both are refused once the tournament has started or the division has a result.
+
+The draws are `drawPools` in `api/src/utils/poolDraw.js`. The knockout pairing still uses
+`populateGroups` directly and is unaffected by the choice.
+
+## Matchups (limited round robin)
+
+Who plays whom in a League that limits games per team (each team plays exactly `g`
+opponents, fewer than a full round robin). Chosen per division when it is created, and
+changeable in Settings until the tournament starts. A League in legs mode has no choice to
+make: every team meets every other team.
+
+- **By seed** (the default). The circulant construction runs over the teams in seed
+  order, so each team plays the teams seeded nearest to it.
+- **Random.** The same construction runs over a seeded shuffle of the teams. Every team
+  still plays exactly `g` games with no repeated opponent.
+
+Only the pairing input is shuffled. The seeding (`state.teams`) is unchanged, so it still
+breaks the last tie in the standings. **A random draw is kept until Reshuffle**: the shuffle
+comes from a seed number stored with the division (`state.matchupDraw.seed`), and adding,
+removing or reordering teams pairs the new list from the same seed. Changing the choice or
+reshuffling regenerates the division's fixtures and takes them off the schedule, so both are
+refused once the tournament has started or the division has a result.
+
+The shuffle is `matchupOrder` in `api/src/utils/matchupDraw.js`; the pairs are
+`generatePartialRoundRobinPairs` in `api/src/services/fixtures.service.js`.
+
 ## Match Format
 
 Match format is set **per round**, not per division. Pool play may be best-of-3 while
@@ -79,6 +138,12 @@ if you find them, they are drift.
 The server derives the status from the recorded sets and stores it. The client never
 asserts one — it submits scores and, when the match is over, says so. `CANCELLED` is the
 only status set directly, because nothing about it can be inferred from scores.
+
+A knockout match must have a winner. The server refuses to end one — including the 3rd
+place playoff and placement matches, which sit inside a knockout round — with the sets
+level (`KNOCKOUT_NEEDS_WINNER`), and the score dialog does not offer it. Cancelling a
+knockout match stays allowed: see "A cancelled knockout match" below. Pool and League
+matches may still end level.
 
 The organiser's explicit end-of-match signal is a stopgap. Once rounds can express a
 match format, `COMPLETED` follows from a team reaching `ceil(N/2)` sets and the signal
@@ -116,31 +181,87 @@ so a team's counts sum to its played total minus any level matches.
 
 Applied in sequence. Move to the next criterion only when the current one ties.
 
-1. **Matches won**, descending.
-2. **Set ratio**, descending.
-3. **Point ratio**, descending.
-4. **Head-to-head**, if the tied teams have played each other.
-5. **Seeding** — position in `state.teams`, ascending. The top seed wins the tie.
+1. **The division's ranking method**, descending. The organiser chooses one:
+   - **Wins** — match wins (the default) or set wins, in total.
+   - **Points** — a number of match points for each of the four ways a match can end:
+     a win in straight sets, a win in the deciding set, a loss in the deciding set, a
+     loss in straight sets. A deciding set is one where the loser took at least one set
+     and the margin is one (3-2, 2-1). Everything else is "straight", including 3-1 and
+     a single-set match. Each number is a whole number from 0 to 10. FIVB (3·2·1·0) and
+     Simple (2·2·1·0) are presets that fill the numbers in and nothing more.
+2. **The division's tiebreak deciders**, an ordered list the organiser chooses, each
+   applied only when everything above it ties. The default is set ratio, point ratio,
+   head-to-head.
+3. **Seeding** — position in `state.teams`, ascending. The top seed wins the tie. It is
+   always last. It is not in the stored list and cannot be removed or moved.
 
-Because seeding is a total order over the division, step 5 always resolves. Standings
+Because seeding is a total order over the division, step 3 always resolves. Standings
 are never ambiguous and never depend on team names.
+
+### Tiebreak deciders
+
+| Key | Definition | Better is |
+|---|---|---|
+| `SET_RATIO` | sets won ÷ sets lost | higher |
+| `POINT_RATIO` | points won ÷ points lost | higher |
+| `HEAD_TO_HEAD` | the result between the tied teams | the winner |
+| `SET_DIFFERENCE` | sets won − sets lost | higher |
+| `POINT_DIFFERENCE` | points won − points lost | higher |
+| `POINTS_SCORED` | total rally points won | higher |
+| `SETS_WON` | total sets won | higher |
+
+A decider appears at most once. The list may be empty, which leaves seeding to settle
+every tie.
+
+### Where the rules are stored
+
+The method and the deciders are `state.rankingRules` — see `docs/division-state.md`. A
+division whose state has no such key has never had its rules edited, and its rules are
+derived from the older `divisions.ranking_basis` column:
+
+| `ranking_basis` | Method | Values |
+|---|---|---|
+| `MATCHES_WON` | Wins | match wins |
+| `SETS_WON` | Wins | set wins |
+| `FIVB_POINTS` | Points | straight win 3, deciding win 2, deciding loss 1, straight loss 0 |
+| `SIMPLIFIED_POINTS` | Points | straight win 2, deciding win 2, deciding loss 1, straight loss 0 |
+
+All four use the default deciders: set ratio, point ratio, head-to-head. Once rules are
+saved for a division, `state.rankingRules` is authoritative and the column is no longer
+read for it.
 
 ### Undefined ratios
 
 A team that has won sets but lost none has an undefined set ratio (division by zero).
-Treat it as tied with any other undefined set ratio and fall through to point ratio. The
-same applies to an undefined point ratio, which falls through to head-to-head.
+Treat it as tied with any other undefined set ratio and fall through to the next decider.
+The same applies to an undefined point ratio.
 
 A team with no completed matches has both ratios at zero, not undefined.
 
 ### Head-to-head
 
-Only applied between teams still tied after both ratios. Compare the results of the
-matches those teams played against each other.
+Only applied between the teams still level on the ranking method and on every decider
+above head-to-head in the list. Compare the results of the matches those teams played
+against each other. Two teams that never met, or that are level in the matches they
+played, are not separated by it and go on to the next decider.
 
-If three or more teams are tied and their head-to-head results form a loop — A beat B,
+If three or more teams are level and their head-to-head results form a loop — A beat B,
 B beat C, C beat A — head-to-head cannot resolve it. Do not attempt a mini-league.
-Abandon head-to-head for that group of teams and fall straight through to seeding.
+Skip head-to-head **for that group of teams** and carry on with the deciders below it,
+then seeding. With the default order nothing is below it, so the group falls straight
+through to seeding.
+
+**Worked example.** Wins by matches, deciders in the order head-to-head, point
+difference. Seeded A, B, C, D. A, B and C each won two matches and D none. A beat B,
+B beat C and C beat A. Point differences: A +9, B +3, C +12.
+
+1. Match wins put A, B and C level, above D.
+2. Head-to-head is first in the list, so the level group is A, B, C. Their results loop,
+   so head-to-head is skipped for the three of them.
+3. Point difference is next: C (+12), A (+9), B (+3).
+
+The table reads C, A, B, D. Seeding was never reached. Had C lost to A instead, there
+would be no loop: A beat both, B beat C, and head-to-head alone gives A, B, C.
 
 ### Forfeits
 
@@ -149,6 +270,10 @@ completed match with a scoreline reflecting the forfeit. Getting this right is l
 the organiser's discretion.
 
 `CANCELLED` is not a forfeit. It means the match was not played and does not count.
+
+In a knockout round a walkover — one team cannot play — is entered the same way, as a
+winning score for the team that goes through. When neither team can play, the match is
+cancelled: a double forfeit. See "A cancelled knockout match" below.
 
 ## Progression Between Rounds
 
@@ -169,9 +294,10 @@ position first, then by ratios**:
    out inside — is compared across pools, and only the places that remain are taken
    from it.
 
-Cross-pool comparison uses the same chain as in-pool standings: set ratio, then point
-ratio, then seeding. Head-to-head is skipped across pools, since teams from different
-pools have usually not played each other.
+Cross-pool comparison uses the same chain as in-pool standings: the ranking method, then
+the division's deciders in order, then seeding. Head-to-head is skipped across pools,
+wherever it sits in the list, since teams from different pools have usually not played
+each other.
 
 **Worked example.** Four pools, ten qualifiers. The first eight places are the pool
 winners and the runners-up, in pool order: A1, B1, C1, D1, A2, B2, C2, D2. Places nine
@@ -205,13 +331,40 @@ the winner of quarterfinal 4.
 For a semifinal round this gives `[winner1, winner2, loser1, loser2]`, so the following
 round expresses the bronze match as `[2, 3]` and the final as `[0, 1]`.
 
+Every place is fixed: each group takes one winner place and each match one loser place.
+A place nobody fills holds `null` instead of closing up, because closing up moves every
+later team a place along — which once sent a beaten quarterfinalist into the semifinals
+against the team that had beaten it. A knockout match recorded as finished with the sets
+level (possible only in data from before the score endpoint refused it) stops
+progression with `KNOCKOUT_MATCH_UNDECIDED`, a 409 naming the match, rather than being
+skipped.
+
+### A cancelled knockout match
+
+A cancelled knockout match is a double forfeit: neither team goes through.
+
+- Its winner place and its loser place are both `null`. Its two teams follow the losers
+  in `results`, past every place the next round reads, so they are ranked as eliminated
+  in that round — below every team that played its match in that round and lost.
+- The next round's match that place feeds is bound short of a team, and a match short of
+  a team is a **walkover**: there is nothing to play, so progression stores it as
+  `CANCELLED` as it binds it. A cancelled knockout match with one team in it sends that
+  team through, with an empty loser place; one with no team sends nobody.
+- Nobody is pulled in from another match. With quarterfinal 1 cancelled, the semifinal
+  its winner would have played is a walkover for the winner of quarterfinal 2.
+- The gaps carry on as far as they reach: a walkover semifinal has no loser, so the 3rd
+  place playoff it feeds is a walkover too.
+- The organiser may fill an empty place before confirming, with any team that played the
+  round, as with any other substitution. A walkover counts as neither a win nor a loss.
+
 The Finals round is walked with the playoff included: the 3rd place playoff's own round
 name is `"3rd Place Playoff"`, but it is one of the Finals round's two groups, so
 anything matching fixtures to that round must accept it.
 
 ### A two-team knockout still consumes four ranks
 
-A knockout stage of two teams generates a bronze match as well as a final, so the Finals
+Unless the division is set to final only (see "Placement matches"), a knockout stage of
+two teams generates a bronze match as well as a final, so the Finals
 round holds `groups: [[2, 3], [0, 1]]` — the playoff first, as `createClassicState`
 unshifts it onto the front. It therefore needs **four ranks, not two**, for a division
 configured with `knockout_teams: 2`.
@@ -222,6 +375,48 @@ It is never read from a stored key and never inferred from the round's name or f
 configured knockout size. There is no `qualifyingTeams` key on a round: none has ever
 been written, and `state` is JSONB that no migration reaches, so deriving is the only
 approach that works on divisions that already exist.
+
+### Placement matches
+
+By default a knockout decides 1st to 4th by play — the final and the 3rd-place playoff —
+and every other knockout team is ranked by the tiebreak for the round it went out in. A
+Classic division's `placement_depth` extends play down to that place: an odd rank `N`
+means the match for `N` and `N + 1` is played, and so is everything needed to reach it.
+
+- The teams knocked out of one round form a **tier** with the places between them: the
+  Quarterfinals' losers play for 5th to 8th. A tier plays its own bracket, drawn with the
+  same fold as the winners' — the loser of match 1 meets the loser of the last match —
+  and, if uneven, byes its strongest teams exactly as a Round of 6 does.
+- A tier's teams are ordered strongest first. Losers in match order are the reverse —
+  the fold pairs best with worst, so the loser of match 1 lost to the top seed — so the
+  list is reversed before drawing. No pairing changes; only which end receives the byes.
+- Each round of a tier's bracket splits it: winners play on for its upper places, losers
+  for its lower ones. A part entirely below the depth is not played, and its teams are
+  ranked by the tiebreak as before.
+- A tier's matches start in the round after it forms. Every placement **final** is played
+  in the last round, alongside the 3rd-place playoff; a pair ready earlier waits in
+  one-team groups, the way a bye already carries a team on. A tier of one needs no final
+  and is placed when it reaches the last round.
+- Placement groups are ordinary knockout groups after the round's own, holding indices
+  into the previous round's results, so progression confirms and binds them like any
+  other. They are ordered by the places they play for, best first, which keeps every
+  unplayed team at the tail of the results, so what progression confirms is exactly what
+  later rounds reference.
+
+Nothing about places 1 to 4 changes. With no depth set the draw is exactly what it was.
+
+**Final only.** A `placement_depth` of 1 removes the 3rd-place playoff: the Finals round
+holds the final alone, `groups: [[0, 1]]`, and needs two ranks. The semifinal losers are
+then ranked 3rd and 4th by the tiebreak for the round they went out in, like any other
+unplayed place. The settings offer the place each match is played for — 1st (final
+only), 3rd (the default, stored as null), 5th, 7th and so on up to the knockout's size.
+A two-team knockout has no semifinal losers, so final only is not offered for it and the
+server refuses it (`INVALID_PLACEMENT_DEPTH`).
+
+The 3rd-place playoff is recognised by what it holds, never by its position in the round:
+the final is always `[0, 1]`, the two semifinal winners, so the Finals round's other own
+match is the playoff. That match is `[2, 3]` by default and holds higher indices when the
+semifinal round also carries placement groups.
 
 ### Qualification
 
@@ -275,16 +470,23 @@ applies it at generation time, as a hard constraint rather than a score, so a ge
 schedule never breaks it. `api/src/utils/scheduleValidator.js` applies it again on write,
 because a schedule can also be built and edited by hand. See `docs/schedule.md`.
 
-A partial schedule is legal, so an earlier round may be entirely unplaced. The constraint
-is measured against every earlier round that *has* been placed, not only the immediately
-preceding one.
+A partial schedule is legal, so an earlier round may be entirely unplaced. The server
+measures the constraint against every earlier round that *has* been placed, not only the
+immediately preceding one. The generator is stricter. Since 2026-09-24 it places no
+fixture of a round until every fixture of the earlier rounds has been placed, so a
+knockout round is left out rather than scheduled ahead of a pool match that could not
+be placed.
 
-### A team never plays two matches back to back
+### A team gets its minimum rest between matches
 
-At least one slot of rest between a team's two matches on the same day. Settled
-2026-08-11 and enforced from 2026-08-13 as a hard constraint in the generator, not a
-preference it can trade away: a tight tournament now reports a fixture it cannot place
-rather than placing it against a team that has just come off court.
+A minimum gap between a team's two matches on the same day, set by the organiser and
+one match length by default. Settled 2026-08-11 as a hard constraint. Revised
+2026-09-24: it is now the organiser's rule. It can be switched off, and when the
+organiser allows it the generator bends it to fit a fixture that has nowhere else to go.
+It bends as few times as possible and never twice for one team where once for another
+would do. Every bend is reported after generating. With bending off, a tight tournament
+reports the fixture it cannot place rather than placing it against a team that has just
+come off court.
 
 Only the generator enforces it. The server accepts a hand-placed back-to-back match,
 because the organiser may have a reason — a walkover, a team that asked for it — and
@@ -294,8 +496,10 @@ whether a schedule is good.
 **It cannot apply across the pool-to-knockout boundary.** A semifinal's teams are not
 known until pool play has finished, so the generator has nobody to give rest to and will
 place a semifinal in the slot immediately after the last pool match. The round-order rule
-above still holds, so the match is playable; it may not be kind. An organiser who wants a
-gap there adds a break. Recorded in `docs/known-limitations.md`.
+above still holds, so the match is playable, though it may not be kind. The organiser
+can switch on "Break before knockout rounds" in the generator settings. The generator
+then holds each knockout round back that long after the round before it ends. Recorded
+in `docs/known-limitations.md`.
 
 The full priority order the generator works to is in `docs/schedule.md` under Generation
 objectives.
@@ -321,8 +525,6 @@ Details of the endpoints and their validation are in `docs/api.md`.
 
 - Round objects have no match format key, so the per-round best-of rule cannot be
   expressed yet. See `docs/division-state.md`.
-- Ranking basis is fixed at matches won. Making it configurable per division is in
-  `docs/future-features.md`.
 - `tourganiser-ui/src/components/NextRoundModal.jsx` still computes qualifiers in the
   frontend, with the two bugs recorded in `docs/known-limitations.md`. It should be
   replaced by calls to the progression endpoints.

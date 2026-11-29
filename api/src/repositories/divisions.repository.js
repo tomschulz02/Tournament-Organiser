@@ -234,6 +234,44 @@ async function updateStateColor(divisionId, color, client = db) {
     }
 }
 
+// Writes the division's ranking rules into state.rankingRules.
+//
+// A patch on one key, like the colour above: result entry locks the row and
+// writes `rounds` only, so saving rules mid-event cannot overwrite a result and
+// a result cannot overwrite the rules. Stamps last_update so the tournament
+// view's ETag moves and every reader re-sorts their tables.
+async function updateStateRankingRules(divisionId, rules, client = db) {
+    try {
+        const sql = "UPDATE divisions SET state = jsonb_set(state, '{rankingRules}', $2::jsonb), last_update = now() WHERE id = $1::uuid";
+        await client.query(sql, [divisionId, JSON.stringify(rules)]);
+    } catch (error) {
+        throw new Error("Failed to update ranking rules", { cause: error });
+    }
+}
+
+// Sets the division's ranking_basis column. No longer called: ranking rules are
+// kept in state (updateStateRankingRules) and the column is only the fallback
+// for divisions never edited. Left in place rather than removed with that work.
+async function updateRankingBasis(divisionId, basis, client = db) {
+    try {
+        const sql = "UPDATE divisions SET ranking_basis = $1 WHERE id = $2::uuid";
+        await client.query(sql, [basis, divisionId]);
+    } catch (error) {
+        throw new Error("Failed to update ranking basis", { cause: error });
+    }
+}
+
+// Sets how far down the knockout ranks are played for. Only ever written
+// together with the knockout rounds it reshapes, so the client is required.
+async function updatePlacementDepth(divisionId, depth, client) {
+    try {
+        const sql = "UPDATE divisions SET placement_depth = $1 WHERE id = $2::uuid";
+        await client.query(sql, [depth, divisionId]);
+    } catch (error) {
+        throw new Error("Failed to update placement depth", { cause: error });
+    }
+}
+
 // Fetches a division together with the id of the user who owns its tournament,
 // so the service can authorise before mutating anything.
 //
@@ -243,7 +281,7 @@ async function updateStateColor(divisionId, color, client = db) {
 async function getDivisionWithOwner(divisionId) {
     try {
         const sql = `
-            SELECT d.id, d.tournament_id, d.name, d.type, d.state, t.created_by, t.status AS tournament_status
+            SELECT d.id, d.tournament_id, d.name, d.type, d.state, d.ranking_basis, d.placement_depth, t.created_by, t.status AS tournament_status
             FROM divisions d
             JOIN tournaments t ON t.id = d.tournament_id
             WHERE d.id = $1::uuid`;
@@ -311,6 +349,9 @@ export const divisionsRepository = {
     getStateForUpdate,
     updateStateRounds,
     updateStateColor,
+    updateStateRankingRules,
+    updateRankingBasis,
+    updatePlacementDepth,
     getDivisionWithOwner,
     getTeamsByIds,
     getFixturesByDivisionId,

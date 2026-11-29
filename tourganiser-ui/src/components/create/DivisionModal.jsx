@@ -1,20 +1,26 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import CreateModal from './CreateModal';
+import HelpButton from '../HelpButton';
 import Icon from '../Icons';
-import { useConfirm } from '../ConfirmDialog';
+import { useConfirm } from '../ConfirmContext';
 import { useHelpTopic } from '../../HelpContext';
 import {
 	DIVISION_NAME_MAX,
 	FORMATS,
+	MATCHUP_DRAWS,
 	MAX_ROUND_ROBIN_LEGS,
+	POOL_DRAWS,
 	TEAM_NAME_MAX,
 	createTeamKey,
 	gamesPerTeamError,
-	getFormat,
+	getPoolDrawLabel,
 	isConfigurableFormat,
+	matchupDrawOf,
 	parseBulkTeamNames,
+	poolDrawOf,
 	validateDivision,
 } from './divisionFormats';
+import { poolByPosition, poolMembership } from './divisionPreview';
 
 // One decision per screen. The middle one only exists for a format that has
 // something to configure, which is why this is derived from the draft rather
@@ -49,7 +55,7 @@ const TEAM_DRAG = 'team:';
 // The same modal for adding and for editing. `division` is the one being edited,
 // or a fresh empty one — this component never needs to know which, beyond the
 // wording of its title and its confirming button.
-export default function DivisionModal({ division, isEditing, onCancel, onSave }) {
+export default function DivisionModal({ division, isEditing, onCancel, onSave, takenNames = [] }) {
 	useHelpTopic('division-modal');
 
 	// A stable id per row, handed out when the row enters the draft.
@@ -64,9 +70,6 @@ export default function DivisionModal({ division, isEditing, onCancel, onSave })
 	}));
 	const [screen, setScreen] = useState('basics');
 	const [errors, setErrors] = useState({});
-	// Whether the pool settings have been deliberately changed. Only then is it
-	// worth telling someone that a format change makes them irrelevant.
-	const [configurationTouched, setConfigurationTouched] = useState(false);
 	const [newTeamName, setNewTeamName] = useState('');
 	const [bulkTeamText, setBulkTeamText] = useState('');
 	const confirm = useConfirm();
@@ -87,7 +90,6 @@ export default function DivisionModal({ division, isEditing, onCancel, onSave })
 
 	const handleConfigurationChange = (field, value) => {
 		update({ [field]: value });
-		setConfigurationTouched(true);
 	};
 
 	const goBack = () => {
@@ -156,7 +158,7 @@ export default function DivisionModal({ division, isEditing, onCancel, onSave })
 	// The hard check. Everything the server would refuse, refused here first and
 	// on the screen that owns it.
 	const handleSave = () => {
-		const found = validateDivision(draft);
+		const found = validateDivision(draft, takenNames);
 		setErrors(found);
 
 		const firstProblem = Object.keys(found)[0];
@@ -176,7 +178,13 @@ export default function DivisionModal({ division, isEditing, onCancel, onSave })
 
 		if (worthKeeping) {
 			const confirmed = await confirm(
-				isEditing ? 'Discard the changes to this division?' : 'Discard this division?'
+				isEditing ? 'The division goes back to how it was.' : 'The name and teams entered so far will be lost.',
+				{
+					title: isEditing ? 'Discard the changes to this division?' : 'Discard this division?',
+					confirmLabel: isEditing ? 'Discard changes' : 'Discard division',
+					cancelLabel: 'Keep editing',
+					danger: true,
+				}
 			);
 			if (!confirmed) return;
 		}
@@ -214,6 +222,7 @@ export default function DivisionModal({ division, isEditing, onCancel, onSave })
 	return (
 		<CreateModal
 			titleId="ct-division-modal-title"
+			helpTopic="division-modal"
 			title={isEditing ? 'Edit division' : 'Add a division'}
 			subtitle={`${SCREEN_TITLES[screen]} — step ${screenIndex + 1} of ${screens.length}`}
 			onClose={handleClose}
@@ -222,7 +231,6 @@ export default function DivisionModal({ division, isEditing, onCancel, onSave })
 				<BasicsScreen
 					draft={draft}
 					errors={errors}
-					configurationTouched={configurationTouched}
 					onNameChange={(name) => {
 						update({ name });
 						setErrors((previous) => ({ ...previous, name: undefined }));
@@ -254,12 +262,10 @@ export default function DivisionModal({ division, isEditing, onCancel, onSave })
 	);
 }
 
-function BasicsScreen({ draft, errors, configurationTouched, onNameChange, onFormatChange }) {
+function BasicsScreen({ draft, errors, onNameChange, onFormatChange }) {
 	// Every option shows the same amount of information whether it is selected or
 	// not, so choosing one changes a border and nothing else. A screen that grows
 	// under the cursor as you pick is a screen you have to re-read.
-	const chosen = getFormat(draft.type);
-	const droppingConfiguration = configurationTouched && chosen && !chosen.configurable;
 
 	return (
 		<div className="ct-screen">
@@ -292,6 +298,7 @@ function BasicsScreen({ draft, errors, configurationTouched, onNameChange, onFor
 				<legend className="ct-field-label">
 					<span>How will it be played?</span>
 					<span className="ct-field-required">Required</span>
+					<HelpButton topic="division-modal" section="basics" />
 				</legend>
 
 				<div className="ct-format-options">
@@ -323,14 +330,6 @@ function BasicsScreen({ draft, errors, configurationTouched, onNameChange, onFor
 				{errors.type && <p className="ct-field-error">{errors.type}</p>}
 			</fieldset>
 
-			{/* Said out loud rather than dropped in silence. The values are still
-			    there if the format is changed back. */}
-			{droppingConfiguration && (
-				<p className="ct-notice" role="status">
-					{chosen.label} has no pools or knockout stage, so the pool settings you entered will not be used. They are
-					kept in case you switch back.
-				</p>
-			)}
 		</div>
 	);
 }
@@ -348,13 +347,18 @@ function ClassicConfigurationScreen({ draft, errors, onChange }) {
 	// usually zero. That is the deliberate order: the mismatch between a pool
 	// count and a team count is caught on Add Division, once both are known.
 	const teamCount = draft.teams.length;
+	const poolDraw = poolDrawOf(draft.pool_draw);
+
+	// Pool A's first three seeds under each draw, for the pool count entered.
+	// Three rows of that many pools is enough to show the pattern, and it does
+	// not depend on teams that have not been entered yet.
+	const pools = Math.max(1, Math.floor(Number(draft.num_groups)) || 1);
+	const previewOf = (draw) =>
+		draw === 'POTS' ? [1, '?', '?'] : poolMembership(pools * 3, pools, draw)[0].map((position) => position + 1);
 
 	return (
 		<div className="ct-screen">
-			<p className="ct-screen-lede">
-				Teams are split evenly across the pools. Once every pool has played, the best teams across the division go
-				through to a knockout bracket.
-			</p>
+			<div className="ct-screen-help"><HelpButton topic="division-modal" section="configuration" /></div>
 
 			<div className="ct-field">
 				<label className="ct-field-label" htmlFor="ct-division-groups">
@@ -372,10 +376,8 @@ function ClassicConfigurationScreen({ draft, errors, onChange }) {
 					aria-invalid={errors.num_groups ? true : undefined}
 				/>
 				<div className="ct-field-foot">
-					{errors.num_groups ? (
+					{errors.num_groups && (
 						<p className="ct-field-error">{errors.num_groups}</p>
-					) : (
-						<p className="ct-field-hint">Teams are shared out as evenly as the numbers allow.</p>
 					)}
 				</div>
 			</div>
@@ -402,13 +404,50 @@ function ClassicConfigurationScreen({ draft, errors, onChange }) {
 						// A2: the backend reads this as the full qualifier count, not
 						// a per-pool one. Labelling it per pool would quietly create a
 						// bracket several times the size the organiser expected.
-						<p className="ct-field-hint">
-							The total across the whole division, not the number from each pool.
-							{teamCount > 0 && ` This division has ${teamCount} teams.`}
-						</p>
+						<p className="ct-field-hint">{teamCount > 0 ? `This division has ${teamCount} teams.` : ''}</p>
 					)}
 				</div>
 			</div>
+
+			{/* How seeds are placed into the pools — docs/tournament-rules.md,
+			    "Pool Draw". The same option cards the League screen uses, with
+			    pool A's first seeds beside each so the difference is visible
+			    without reading the sentence. */}
+			<fieldset className="ct-fieldset">
+				<legend className="ct-field-label">
+					<span>Pool draw</span>
+					<HelpButton topic="division-modal" section="pool-draw" />
+				</legend>
+				<div className="ct-format-options ct-draw-options">
+					{POOL_DRAWS.map((draw) => (
+						<button
+							key={draw.value}
+							type="button"
+							className={`ct-format-option ct-draw-option ${
+								poolDraw === draw.value ? 'ct-format-option-selected' : ''
+							}`.trim()}
+							aria-pressed={poolDraw === draw.value}
+							aria-labelledby={`ct-draw-name-${draw.value}`}
+							aria-describedby={`ct-draw-summary-${draw.value}`}
+							onClick={() => onChange('pool_draw', draw.value)}>
+							<span className="ct-draw-text">
+								<span className="ct-format-name" id={`ct-draw-name-${draw.value}`}>
+									{draw.label}
+								</span>
+								<span className="ct-format-summary" id={`ct-draw-summary-${draw.value}`}>
+									{draw.summary}
+								</span>
+							</span>
+							<span className="ct-draw-mini" aria-hidden="true">
+								<b>A</b>
+								{previewOf(draw.value).map((seed, index) => (
+									<span key={index}>{seed}</span>
+								))}
+							</span>
+						</button>
+					))}
+				</div>
+			</fieldset>
 		</div>
 	);
 }
@@ -424,11 +463,12 @@ function ClassicConfigurationScreen({ draft, errors, onChange }) {
 // know its team count already, and gets the live check.
 function LeagueConfigurationScreen({ draft, errors, onChange }) {
 	const teamCount = draft.teams.length;
+	const matchupDraw = matchupDrawOf(draft.matchup_draw);
 	const liveError = teamCount >= 2 && draft.gamesPerTeam !== '' ? gamesPerTeamError(draft.gamesPerTeam, teamCount) : null;
 
 	return (
 		<div className="ct-screen">
-			<p className="ct-screen-lede">Choose how many games each team plays. Every game counts toward one shared table.</p>
+			<div className="ct-screen-help"><HelpButton topic="division-modal" section="configuration-league" /></div>
 
 			<fieldset className="ct-fieldset">
 				<legend className="ct-field-label">
@@ -478,10 +518,7 @@ function LeagueConfigurationScreen({ draft, errors, onChange }) {
 						{errors.gamesPerTeam || liveError ? (
 							<p className="ct-field-error">{errors.gamesPerTeam || liveError}</p>
 						) : (
-							<p className="ct-field-hint">
-								Has to be less than a full round robin, and — with an odd number of teams — an even number.
-								{teamCount > 0 && ` This division has ${teamCount} teams.`}
-							</p>
+							<p className="ct-field-hint">{teamCount > 0 ? `This division has ${teamCount} teams.` : ''}</p>
 						)}
 					</div>
 				</div>
@@ -503,18 +540,61 @@ function LeagueConfigurationScreen({ draft, errors, onChange }) {
 						aria-invalid={errors.roundRobinLegs ? true : undefined}
 					/>
 					<div className="ct-field-foot">
-						{errors.roundRobinLegs ? (
+						{errors.roundRobinLegs && (
 							<p className="ct-field-error">{errors.roundRobinLegs}</p>
-						) : (
-							<p className="ct-field-hint">
-								1 leg is a single round robin. Each additional leg repeats it, so every team meets every other team
-								again.
-							</p>
 						)}
 					</div>
 				</div>
 			)}
+
+			{/* Who plays whom — docs/tournament-rules.md, "Matchups (limited round
+			    robin)". Limited mode only: in legs mode every team meets every
+			    other team, so there is nothing to choose. */}
+			{draft.roundRobinMode === 'limited' && (
+				<fieldset className="ct-fieldset">
+					<legend className="ct-field-label">
+						<span>Matchups</span>
+						<HelpButton topic="division-modal" section="matchups" />
+					</legend>
+					<div className="ct-format-options">
+						{MATCHUP_DRAWS.map((draw) => (
+							<button
+								key={draw.value}
+								type="button"
+								className={`ct-format-option ${matchupDraw === draw.value ? 'ct-format-option-selected' : ''}`.trim()}
+								aria-pressed={matchupDraw === draw.value}
+								onClick={() => onChange('matchup_draw', draw.value)}>
+								<span className="ct-format-name">{draw.label}</span>
+								<span className="ct-format-summary">{draw.summary}</span>
+							</button>
+						))}
+					</div>
+				</fieldset>
+			)}
 		</div>
+	);
+}
+
+// The pool a seed lands in, as a neutral tile: identity colours belong to
+// divisions and action colours to buttons. A dash is a seed a pots draw places
+// at random once the division is saved.
+function PoolLetter({ pool }) {
+	if (pool === null || pool === undefined) {
+		return (
+			<span className="ct-team-pool ct-team-pool--pending" title="Drawn on save">
+				<span aria-hidden="true">–</span>
+				<span className="ct-visually-hidden">Pool drawn on save</span>
+			</span>
+		);
+	}
+
+	const letter = String.fromCharCode(65 + pool);
+
+	return (
+		<span className="ct-team-pool" title={`Pool ${letter}`}>
+			<span aria-hidden="true">{letter}</span>
+			<span className="ct-visually-hidden">Pool {letter}</span>
+		</span>
 	);
 }
 
@@ -535,6 +615,14 @@ function TeamsScreen({
 	const bulkInputRef = useRef(null);
 	const listRef = useRef(null);
 	const teamCount = draft.teams.length;
+
+	// The pool each seed lands in under the chosen draw, Classic only. A pots
+	// draw is random below its first pot and the server makes that draw, so
+	// those rows carry no letter here — see poolByPosition.
+	const isClassic = draft.type === 'classic';
+	const poolDraw = poolDrawOf(draft.pool_draw);
+	const poolCount = Math.max(1, Math.floor(Number(draft.num_groups)) || 1);
+	const pools = isClassic ? poolByPosition(teamCount, poolCount, poolDraw) : [];
 
 	// Hidden until asked for, so the common one-at-a-time case isn't sharing the
 	// screen with a control most people won't use.
@@ -640,7 +728,8 @@ function TeamsScreen({
 					</button>
 				</div>
 				<div className="ct-field-foot">
-					<p className="ct-field-hint">Press Enter to add and keep typing.</p>
+					<span />
+					<HelpButton topic="division-modal" section="teams" />
 				</div>
 			</div>
 
@@ -657,9 +746,6 @@ function TeamsScreen({
 						placeholder={'One team per line, e.g.\nAces\nEagles\nFalcons'}
 						onChange={(event) => onBulkTeamTextChange(event.target.value)}
 					/>
-					<div className="ct-field-foot">
-						<p className="ct-field-hint">One name per line, or separated by commas.</p>
-					</div>
 					<button
 						type="button"
 						className="ct-button ct-button-primary"
@@ -698,12 +784,14 @@ function TeamsScreen({
 			) : (
 				<>
 					<p className="ct-team-count">
-						{teamCount} {teamCount === 1 ? 'team' : 'teams'}
-					</p>
-					{/* Said once, above the list. The order is the seeding, and
-					    nothing else on this screen says so. */}
-					<p className="ct-field-hint ct-team-order-hint">
-						This order is the seeding — drag a team by its number to move it.
+						<span>
+							{teamCount} {teamCount === 1 ? 'team' : 'teams'}
+						</span>
+						{isClassic && (
+							<span className="ct-team-draw">
+								{getPoolDrawLabel(poolDraw)} draw · {poolCount} {poolCount === 1 ? 'pool' : 'pools'}
+							</span>
+						)}
 					</p>
 					{/* A row per team, not a card per team. Some divisions hold
 					    thirty-two of these, and the list scrolls rather than
@@ -729,6 +817,7 @@ function TeamsScreen({
 									}. Drag, or use the up and down arrow keys, to reorder.`}>
 									{index + 1}
 								</button>
+								{isClassic && <PoolLetter pool={pools[index]} />}
 								<input
 									className="ct-input ct-team-input"
 									type="text"

@@ -15,15 +15,15 @@ export const FORMATS = [
 	{
 		type: 'league',
 		label: 'Round Robin',
-		summary: 'Every team plays every other team once. One table decides it, with no knockout at the end.',
+		summary: 'Every team plays every other team once.',
 		best: 'Best for smaller divisions where everyone should get the same number of matches.',
 		configurable: true,
 	},
 	{
 		type: 'classic',
 		label: 'Pool Play + Knockout',
-		summary: 'Teams are split into pools that play among themselves, then the best go through to a knockout bracket.',
-		best: 'Best for larger divisions, and where the finish should be a final rather than a table.',
+		summary: 'Teams are split into pools, with the best teams qualfying for the next round.',
+		best: 'Best for larger divisions.',
 		configurable: true,
 	},
 ];
@@ -38,6 +38,51 @@ export const MIN_TEAMS = 2;
 // requires this, it just stops an organiser from fat-fingering a fixture list
 // that grows as legs * teamCount * (teamCount - 1) / 2 into something absurd.
 export const MAX_ROUND_ROBIN_LEGS = 10;
+
+// How a Classic division's seeds are placed into pools — docs/tournament-rules.md,
+// "Pool Draw". `value` is what the API takes, as `pool_draw` on creation and
+// `poolDraw` in the settings body. Snake is the default and is what a division
+// with no stored draw has.
+export const POOL_DRAWS = [
+	{ value: 'SNAKE', label: 'Snake', summary: 'Seeds alternate direction each row, so pools stay even.' },
+	{ value: 'STRAIGHT', label: 'Straight', summary: 'Consecutive seeds fill one pool at a time.' },
+	{ value: 'POTS', label: 'Seeded pots', summary: 'Top seeds one per pool, the rest drawn at random from their pot.' },
+];
+
+export const DEFAULT_POOL_DRAW = 'SNAKE';
+
+// A draw value from anywhere — a draft, a restored draft from before the field
+// existed, a division's state.poolDraw.method — as one of the three, with
+// anything else read as Snake, the way the server reads an absent draw.
+export function poolDrawOf(value) {
+	return POOL_DRAWS.some((draw) => draw.value === value) ? value : DEFAULT_POOL_DRAW;
+}
+
+export function getPoolDrawLabel(value) {
+	return POOL_DRAWS.find((draw) => draw.value === poolDrawOf(value)).label;
+}
+
+// Who plays whom in a League with a limited number of games per team —
+// docs/tournament-rules.md, "Matchups (limited round robin)". `value` is what
+// the API takes, as `matchup_draw` on creation and `matchupDraw` in the settings
+// body. Seed order is the default and is what a division with no stored draw has.
+export const MATCHUP_DRAWS = [
+	{ value: 'SEED', label: 'By seed', summary: 'Each team plays the teams seeded nearest to it.' },
+	{ value: 'RANDOM', label: 'Random', summary: 'Opponents are drawn at random. Seeding is unchanged.' },
+];
+
+export const DEFAULT_MATCHUP_DRAW = 'SEED';
+
+// A matchup value from anywhere — a draft, a restored draft from before the
+// field existed, a division's state.matchupDraw.method — with anything else read
+// as seed order, the way the server reads an absent draw.
+export function matchupDrawOf(value) {
+	return MATCHUP_DRAWS.some((draw) => draw.value === value) ? value : DEFAULT_MATCHUP_DRAW;
+}
+
+export function getMatchupDrawLabel(value) {
+	return MATCHUP_DRAWS.find((draw) => draw.value === matchupDrawOf(value)).label;
+}
 
 export const DIVISION_NAME_MAX = 100;
 
@@ -82,12 +127,16 @@ export function createEmptyDivision() {
 		type: '',
 		num_groups: 2,
 		knockout_teams: 4,
+		// Classic only. One of POOL_DRAWS.
+		pool_draw: DEFAULT_POOL_DRAW,
 		// League only. 'legs' plays roundRobinLegs full cycles; 'limited' plays
 		// exactly gamesPerTeam games per team — a different, exact constraint,
 		// not a rounded-up cycle count. See docs/division-state.md.
 		roundRobinMode: 'legs',
 		roundRobinLegs: 1,
 		gamesPerTeam: '',
+		// League in limited mode only. One of MATCHUP_DRAWS.
+		matchup_draw: DEFAULT_MATCHUP_DRAW,
 		teams: [],
 	};
 }
@@ -99,7 +148,11 @@ export function createEmptyDivision() {
 // api/src/services/divisions.service.js: at least one group, no more groups
 // than teams, and no more qualifiers than teams. Being stricter here would
 // refuse configurations the API accepts.
-export function validateDivision(division) {
+//
+// takenNames is the names of the tournament's other divisions. Compared trimmed
+// and case-insensitively, as the server does before answering
+// DUPLICATE_DIVISION.
+export function validateDivision(division, takenNames = []) {
 	const errors = {};
 
 	const name = division.name.trim();
@@ -107,6 +160,8 @@ export function validateDivision(division) {
 		errors.name = 'Give this division a name.';
 	} else if (division.name.length > DIVISION_NAME_MAX) {
 		errors.name = `That name is a little long. Keep it to ${DIVISION_NAME_MAX} characters.`;
+	} else if (takenNames.some((taken) => taken.trim().toLowerCase() === name.toLowerCase())) {
+		errors.name = `Another division is already called "${name}". Every division needs its own name.`;
 	}
 
 	if (!division.type) {

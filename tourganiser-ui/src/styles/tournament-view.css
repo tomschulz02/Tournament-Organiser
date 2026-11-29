@@ -22,6 +22,11 @@ body.light {
 	--tv-muted: rgba(37, 37, 37, 0.66);
 	--tv-skeleton: rgba(37, 37, 37, 0.09);
 	--tv-skeleton-sheen: rgba(37, 37, 37, 0.04);
+	/* How much of the division colour a fixture row mixes into the surface.
+	   Below the schedule maker's cards, but enough to name the hue. */
+	--tv-division-tint: 16%;
+	/* The live indicator (.tv-status-dot). Not --error-color: see there. */
+	--tv-live: rgb(196, 0, 0);
 }
 
 body.dark {
@@ -31,6 +36,8 @@ body.dark {
 	--tv-muted: rgba(245, 245, 245, 0.7);
 	--tv-skeleton: rgba(245, 245, 245, 0.1);
 	--tv-skeleton-sheen: rgba(245, 245, 245, 0.05);
+	--tv-division-tint: 20%;
+	--tv-live: rgb(240, 20, 20);
 }
 
 /* For text that only a screen reader needs — a status carried visually by a
@@ -55,8 +62,13 @@ body.dark {
 	padding: var(--space-4) var(--space-4) 48px;
 	color: var(--secondary-text-color);
 	/* The page itself must never scroll sideways. Only the nav and, later, the
-	   standings tables and the bracket are allowed their own axis. */
+	   standings tables and the bracket are allowed their own axis.
+	   clip rather than hidden: hidden makes the shell a scroll container, and
+	   every position: sticky inside it (the Fixtures sidebar, the Standings
+	   preview, the Settings list) then sticks to a box that never scrolls.
+	   hidden stays first as the fallback for browsers without clip. */
 	overflow-x: hidden;
+	overflow-x: clip;
 }
 
 /* --- subheader ---------------------------------------------------------- */
@@ -127,6 +139,25 @@ body.dark {
 	justify-self: end;
 }
 
+/* The tournament's own actions (Start/End, Results pack), on every tab. Their
+   own grid row across all three columns, centred under the name, so on a phone
+   they are not squeezed between Back and Save. */
+.tv-header-actions {
+	grid-column: 1 / -1;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+/* Side by side on a phone too, rather than the full-width primary button the
+   phone rule further down gives every other .tv-primary-action. */
+.tv-header-actions .tv-primary-action {
+	width: auto;
+}
+
 /* Equal-width buttons, so the outer columns have equal floors and the name sits
    on the true centre of the page rather than half a button-width off it. */
 .tv-back,
@@ -149,6 +180,8 @@ body.dark {
 	/* Keeps min-content equal to the button's full width, which is what the
 	   subheader grid uses as the floor for its outer columns. */
 	white-space: nowrap;
+	/* Also rendered as a <Link> (the exports and the print schedule). */
+	text-decoration: none;
 	transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
@@ -165,6 +198,29 @@ body.dark {
 .tv-icon-button:disabled {
 	opacity: 0.6;
 	cursor: not-allowed;
+}
+
+/* No words, only the icon: square padding and a circle. The accessible name is
+   the button's aria-label and IconTooltip shows the same words. */
+.tv-icon-button--icon {
+	justify-content: center;
+	width: 36px;
+	height: 36px;
+	padding: 0;
+}
+
+/* The danger form of the outlined button: quiet until hovered, the way
+   .tv-subtle-action--danger was, so a row of Remove buttons does not shout. */
+.tv-icon-button--danger:hover:not(:disabled) {
+	border-color: rgb(from var(--error-color) r g b / 0.5);
+	color: var(--error-color);
+}
+
+@media (max-width: 768px) {
+	.tv-icon-button--icon {
+		width: 44px;
+		height: 44px;
+	}
 }
 
 .tv-follow.active {
@@ -493,15 +549,6 @@ body.dark .tv-division-badge {
 
 /* The organiser's lifecycle controls, at the foot of the info card. Separated
    by a rule because they act on the tournament rather than describe it. */
-.tv-info-actions {
-	display: flex;
-	align-items: center;
-	flex-wrap: wrap;
-	gap: var(--space-2);
-	margin-top: var(--space-4);
-	padding-top: var(--space-4);
-	border-top: 1px solid var(--tv-border);
-}
 
 .tv-status-pill {
 	padding: var(--space-1) var(--space-3);
@@ -592,6 +639,43 @@ body.dark .tv-division-badge {
 	border-left: 3px solid var(--tv-division-color, var(--tv-border));
 	border-radius: 14px;
 	padding: var(--space-4);
+}
+
+/* The placeholder card that adds a division, first in the grid. Dashed and
+   empty-looking, so it reads as a slot for a division rather than one. It
+   stretches to the height of the real cards in its row. */
+.tv-division-card--add {
+	align-items: center;
+	justify-content: center;
+	gap: var(--space-2);
+	min-height: 160px;
+	border: 1px dashed var(--tv-border);
+	background: transparent;
+	color: var(--tv-muted);
+	font: inherit;
+	font-size: 0.95rem;
+	font-weight: 600;
+	cursor: pointer;
+	transition:
+		border-color 0.15s ease,
+		color 0.15s ease,
+		background-color 0.15s ease;
+}
+
+.tv-division-card--add svg {
+	fill: currentColor;
+}
+
+.tv-division-card--add:hover:not(:disabled),
+.tv-division-card--add:focus-visible {
+	border-color: var(--main-color);
+	background: rgb(from var(--main-color) r g b / 0.06);
+	color: var(--main-color);
+}
+
+.tv-division-card--add:disabled {
+	opacity: 0.6;
+	cursor: not-allowed;
 }
 
 .tv-division-card-header {
@@ -821,58 +905,10 @@ body.dark .tv-division-badge {
 	color: var(--tv-muted);
 }
 
-.tv-fixture-previews {
-	list-style: none;
-	margin: 0;
-	padding: 0;
-	display: flex;
-	flex-direction: column;
-	gap: var(--space-2);
-}
-
-/* High information density, low visual density: three short columns, one line
-   each where the names allow it. */
-.tv-fixture-preview {
-	display: grid;
-	grid-template-columns: auto minmax(0, 1fr) auto;
-	align-items: center;
-	gap: var(--space-3);
-	padding: var(--space-2) var(--space-3);
-	background: var(--tv-surface);
-	border: 1px solid var(--tv-border);
-	border-radius: 10px;
-}
-
-.tv-fixture-preview-meta {
-	display: flex;
-	align-items: center;
-	gap: var(--space-1);
-}
-
 .tv-match-no {
 	font-size: 0.75rem;
 	color: var(--tv-muted);
 	font-variant-numeric: tabular-nums;
-}
-
-.tv-fixture-preview-teams {
-	display: flex;
-	align-items: center;
-	gap: var(--space-1);
-	min-width: 0;
-	font-size: 0.9rem;
-	color: var(--secondary-text-color);
-}
-
-.tv-fixture-preview-teams > span:not(.tv-versus) {
-	/* Equal, capped share of the row so a long team1 can't crowd team2 below
-	   its own ellipsis width — flex: 0 1 auto shrinks each span by its own
-	   content length instead. */
-	flex: 1 1 0;
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
 }
 
 .tv-versus {
@@ -881,15 +917,775 @@ body.dark .tv-division-badge {
 	color: var(--tv-muted);
 }
 
-.tv-fixture-preview-outcome {
-	font-size: 0.82rem;
-	font-variant-numeric: tabular-nums;
+
+/* --- overview: happening now -------------------------------------------- */
+
+/* One list of sections, ordered per role by an inline `order`. On a phone the
+   three area wrappers dissolve (display: contents) so every section stacks in
+   that one order. From 1024px the wrappers come back as a main column, a
+   narrower side column and a full-width run underneath. */
+.tv-ov {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-6);
+}
+
+.tv-ov-main,
+.tv-ov-side,
+.tv-ov-full {
+	display: contents;
+}
+
+.tv-ov-item {
+	min-width: 0;
+}
+
+@media (min-width: 1024px) {
+	.tv-ov {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(280px, 340px);
+		align-items: start;
+	}
+
+	.tv-ov:has(.tv-ov-side:empty) {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.tv-ov-main,
+	.tv-ov-side,
+	.tv-ov-full {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-6);
+		min-width: 0;
+	}
+
+	.tv-ov-side:empty {
+		display: none;
+	}
+
+	.tv-ov-full {
+		grid-column: 1 / -1;
+	}
+}
+
+.tv-ov-status {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--space-1) var(--space-3);
+	margin: 0;
+	font-size: 0.9rem;
+	color: var(--tv-muted);
+}
+
+.tv-ov-status-part {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
 	white-space: nowrap;
+}
+
+.tv-ov-status-part svg {
+	fill: var(--tv-muted);
+}
+
+.tv-ov-court-select {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	margin-bottom: var(--space-3);
+	font-size: 0.84rem;
+	color: var(--tv-muted);
+}
+
+.tv-ov-court-select select {
+	min-height: 44px;
+	min-width: 0;
+	max-width: 220px;
+	padding: var(--space-2);
+	border: 1px solid var(--tv-border);
+	border-radius: 9px;
+	background: var(--tv-surface);
+	color: var(--secondary-text-color);
+	font-size: 0.9rem;
+}
+
+.tv-ov-meta {
+	font-size: 0.82rem;
+	color: var(--tv-muted);
+}
+
+.tv-ov-link {
+	padding: var(--space-1) 0;
+	border: none;
+	background: none;
+	color: var(--main-color);
+	font-size: 0.86rem;
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.tv-ov-link:hover {
+	text-decoration: underline;
+}
+
+/* The small action on a card or a list row. Outlined in the action blue; the
+   primary variant fills, for the one thing a row is there to do. */
+.tv-ov-action {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: var(--space-1);
+	flex: 0 0 auto;
+	min-height: 36px;
+	padding: var(--space-1) var(--space-3);
+	border: 1px solid var(--tv-border);
+	border-radius: 999px;
+	background: var(--tv-surface);
+	color: var(--main-color);
+	font-size: 0.84rem;
+	font-weight: 600;
+	white-space: nowrap;
+	/* Also rendered as a <Link> (the results pack export). */
+	text-decoration: none;
+	cursor: pointer;
+}
+
+.tv-ov-action svg {
+	fill: currentColor;
+}
+
+.tv-ov-action:hover:not(:disabled) {
+	border-color: var(--main-color);
+}
+
+.tv-ov-action:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+.tv-ov-action--primary {
+	border-color: var(--main-color);
+	background: var(--main-color);
+	/* Filled surface, so the white token is the right one. */
+	color: var(--text-color);
+}
+
+.tv-ov-action--primary:hover:not(:disabled) {
+	background: var(--quarternary-color);
+	border-color: var(--quarternary-color);
+}
+
+.tv-ov-panel {
+	margin: 0;
+	padding: var(--space-3);
+	background: var(--tv-surface);
+	border: 1px solid var(--tv-border);
+	border-radius: 12px;
+}
+
+/* Court cards. A live court's border picks up the live green; nothing else on
+   the card is coloured except the division badge. */
+.tv-ov-courts {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
+	gap: var(--space-3);
+}
+
+.tv-ov-court {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	padding: var(--space-3);
+	background: var(--tv-surface);
+	border: 1px solid var(--tv-border);
+	border-radius: 12px;
+}
+
+.tv-ov-court--live {
+	border-color: rgb(from var(--success-color) r g b / 0.55);
+}
+
+.tv-ov-more {
+	display: block;
+	width: 100%;
+	margin-top: var(--space-3);
+	padding: var(--space-2);
+	border: 1px solid var(--tv-border);
+	border-radius: 10px;
+	background: var(--tv-surface);
+	color: var(--main-color);
+	font-size: 0.88rem;
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.tv-ov-more:hover {
+	border-color: var(--main-color);
+}
+
+.tv-ov-court-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+/* Room for the live dot beside the court name. */
+.tv-ov-court-name {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+	font-size: 0.82rem;
+	font-weight: 700;
+	color: var(--tv-muted);
+}
+
+.tv-ov-court-teams {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-1);
+}
+
+/* TeamScoreLine: name, points per set, then sets won. Used by On court now and
+   Recent results. */
+.tv-ov-team {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto 1.5em;
+	align-items: baseline;
+	gap: var(--space-2);
+	font-size: 0.95rem;
 	color: var(--secondary-text-color);
 }
 
-.tv-fixture-preview-outcome--status {
+.tv-ov-team-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.tv-ov-team.is-leading .tv-ov-team-name,
+.tv-ov-team.is-leading .tv-ov-team-sets {
+	font-weight: 700;
+}
+
+.tv-ov-team-sets {
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+
+.tv-ov-team-points {
+	display: inline-flex;
+	gap: 0.4em;
+	font-size: 0.82rem;
 	color: var(--tv-muted);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+/* A fixed width per set, so the two teams' scores line up in columns even
+   when one of them is a single digit. */
+.tv-ov-team-points > span {
+	min-width: 1.3em;
+	text-align: right;
+}
+
+/* The set's winner, bold and at full strength like sets won. */
+.tv-ov-team-points .is-set-won {
+	font-weight: 700;
+	color: var(--secondary-text-color);
+}
+
+.tv-ov-court-foot {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-2);
+	min-height: 36px;
+}
+
+.tv-ov-court-note {
+	font-size: 0.8rem;
+	color: var(--tv-muted);
+}
+
+.tv-ov-court-next {
+	display: flex;
+	gap: var(--space-2);
+	margin: 0;
+	padding-top: var(--space-2);
+	border-top: 1px dashed var(--tv-border);
+	font-size: 0.8rem;
+	color: var(--tv-muted);
+	min-width: 0;
+}
+
+.tv-ov-court-next b {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-weight: 600;
+	color: var(--secondary-text-color);
+}
+
+/* Fixture lines: lead (court or match number), teams over division and round,
+   then an optional action. */
+.tv-ov-list {
+	list-style: none;
+	margin: 0;
+	padding: 0 var(--space-3);
+	background: var(--tv-surface);
+	border: 1px solid var(--tv-border);
+	border-radius: 12px;
+}
+
+.tv-ov-list--nested {
+	padding: 0;
+	border: none;
+	border-radius: 0;
+	background: none;
+}
+
+.tv-ov-line {
+	display: grid;
+	grid-template-columns: 72px minmax(0, 1fr) auto;
+	align-items: center;
+	gap: var(--space-3);
+	padding: var(--space-2) 0;
+	border-top: 1px solid var(--tv-border);
+}
+
+.tv-ov-line:first-child {
+	border-top: none;
+}
+
+/* Recent results: a line like Up next's, without the action column and with a
+   narrower lead, since a match number needs less than a court name and the
+   column it sits in is narrow. The lead sits beside the first team. Doubled
+   class so the phone rule for .tv-ov-line further down does not undo it. */
+.tv-ov-line.tv-ov-recent {
+	grid-template-columns: 2.5rem minmax(0, 1fr);
+	align-items: start;
+	padding: var(--space-3) 0;
+}
+
+.tv-ov-recent .tv-ov-line-lead {
+	padding-top: 2px;
+}
+
+.tv-ov-recent .tv-ov-line-body {
+	gap: var(--space-2);
+}
+
+.tv-ov-line-lead {
+	display: flex;
+	flex-direction: column;
+	font-size: 0.8rem;
+	font-weight: 700;
+	color: var(--tv-muted);
+}
+
+.tv-ov-late {
+	font-weight: 600;
+	color: var(--warning-color);
+}
+
+.tv-ov-line-body {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+	min-width: 0;
+}
+
+.tv-ov-line-teams {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 0.92rem;
+	color: var(--secondary-text-color);
+}
+
+.tv-ov-line-meta {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+	font-size: 0.78rem;
+	color: var(--tv-muted);
+}
+
+/* The queue: a count, what needs doing, and the button that does it. */
+.tv-ov-queue {
+	background: var(--tv-surface);
+	border: 1px solid var(--tv-border);
+	border-radius: 12px;
+}
+
+.tv-ov-queue > * + * {
+	border-top: 1px solid var(--tv-border);
+}
+
+.tv-ov-queue-item {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	padding: var(--space-3);
+}
+
+.tv-ov-queue-group .tv-ov-list {
+	margin: 0 var(--space-3) var(--space-2) calc(var(--space-3) + 26px + var(--space-3));
+}
+
+.tv-ov-count {
+	flex: 0 0 auto;
+	display: grid;
+	place-items: center;
+	min-width: 26px;
+	height: 26px;
+	padding: 0 7px;
+	border: 1px solid var(--tv-border);
+	border-radius: 999px;
+	background: var(--tv-surface-alt);
+	font-size: 0.8rem;
+	font-weight: 700;
+	color: var(--secondary-text-color);
+}
+
+.tv-ov-count.is-warn {
+	border-color: rgb(from var(--warning-color) r g b / 0.45);
+	background: rgb(from var(--warning-color) r g b / 0.14);
+	color: var(--warning-color);
+}
+
+.tv-ov-queue-text {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.tv-ov-queue-title {
+	font-size: 0.92rem;
+	font-weight: 600;
+	color: var(--secondary-text-color);
+}
+
+.tv-ov-queue-detail {
+	font-size: 0.8rem;
+	color: var(--tv-muted);
+}
+
+/* The scorer's court filter. A chosen chip is in the action blue. */
+.tv-ov-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+	margin-bottom: var(--space-3);
+}
+
+.tv-ov-chip {
+	min-height: 36px;
+	padding: var(--space-1) var(--space-3);
+	border: 1px solid var(--tv-border);
+	border-radius: 999px;
+	background: var(--tv-surface);
+	color: var(--secondary-text-color);
+	font-size: 0.84rem;
+	cursor: pointer;
+}
+
+.tv-ov-chip.is-on {
+	border-color: var(--main-color);
+	background: rgb(from var(--main-color) r g b / 0.12);
+	color: var(--main-color);
+	font-weight: 600;
+}
+
+/* The day timeline: slots down, courts across. */
+.tv-ov-timeline {
+	list-style: none;
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-1);
+	margin: 0;
+	padding: 0;
+}
+
+.tv-ov-slot {
+	display: grid;
+	grid-template-columns: 44px minmax(0, 1fr);
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.tv-ov-slot-time {
+	font-size: 0.78rem;
+	color: var(--tv-muted);
+	font-variant-numeric: tabular-nums;
+}
+
+.tv-ov-slot.is-past .tv-ov-slot-time {
+	color: var(--secondary-text-color);
+	font-weight: 600;
+}
+
+/* One row per slot whatever the court count: cells share the width, up to
+   18px each, and narrow rather than wrap when a venue has many courts. */
+.tv-ov-cells {
+	display: grid;
+	grid-auto-flow: column;
+	grid-auto-columns: minmax(4px, 18px);
+	gap: 3px;
+}
+
+.tv-ov-cell {
+	display: inline-block;
+	width: 18px;
+	height: 12px;
+	border-radius: 3px;
+	background: rgb(from var(--secondary-text-color) r g b / 0.07);
+}
+
+.tv-ov-cell--done {
+	background: rgb(from var(--secondary-text-color) r g b / 0.3);
+}
+
+.tv-ov-cell--live {
+	background: var(--success-color);
+}
+
+.tv-ov-cell--upcoming {
+	background: rgb(from var(--main-color) r g b / 0.55);
+}
+
+.tv-ov-cell--missing {
+	background: none;
+	border: 1.5px dashed var(--warning-color);
+}
+
+.tv-ov-cells .tv-ov-cell {
+	width: auto;
+}
+
+.tv-ov-legend {
+	list-style: none;
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-1) var(--space-3);
+	margin: var(--space-3) 0 0;
+	padding: 0;
+	font-size: 0.75rem;
+	color: var(--tv-muted);
+}
+
+.tv-ov-legend li {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+}
+
+.tv-ov-panel > .tv-subtle-action {
+	margin-top: var(--space-3);
+}
+
+/* Final results, on a Finished tournament: a card per division, as many across
+   as fit, so one division takes the full width and a phone gets one column. The
+   only colour is the division's dot; first place is carried by size and weight. */
+.tv-ov-results {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+	gap: var(--space-3);
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+
+.tv-ov-result {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+	min-width: 0;
+	padding: var(--space-4);
+}
+
+.tv-ov-result-head {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+}
+
+.tv-ov-result-division {
+	margin: 0;
+	font-size: 0.9rem;
+	font-weight: 600;
+	color: var(--secondary-text-color);
+	overflow-wrap: anywhere;
+}
+
+.tv-ov-result-places {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+
+.tv-ov-result-place {
+	display: grid;
+	grid-template-columns: 24px minmax(0, 1fr) auto;
+	align-items: baseline;
+	gap: var(--space-2);
+	padding: var(--space-2) 0;
+	font-size: 0.92rem;
+	color: var(--secondary-text-color);
+}
+
+.tv-ov-result-place + .tv-ov-result-place {
+	border-top: 1px solid var(--tv-border);
+}
+
+.tv-ov-result-rank {
+	font-weight: 700;
+	color: var(--tv-muted);
+	font-variant-numeric: tabular-nums;
+}
+
+.tv-ov-result-team {
+	overflow-wrap: anywhere;
+}
+
+.tv-ov-result-place--first {
+	padding-top: 0;
+}
+
+.tv-ov-result-place--first .tv-ov-result-rank {
+	font-size: 1.25rem;
+	color: var(--main-color);
+}
+
+.tv-ov-result-place--first .tv-ov-result-team {
+	font-size: 1.25rem;
+	font-weight: 700;
+	line-height: 1.25;
+}
+
+.tv-ov-result-note {
+	font-size: 0.78rem;
+	color: var(--tv-muted);
+}
+
+.tv-ov-result-none {
+	margin: 0;
+	font-size: 0.88rem;
+	color: var(--tv-muted);
+}
+
+/* Pinned to the foot so the links line up across cards of different heights. */
+.tv-ov-result-more {
+	align-self: flex-start;
+	min-height: 44px;
+	margin: auto 0 calc(-1 * var(--space-2));
+}
+
+/* Division progress, one row per division. The dot is the division's identity
+   colour; the row opens its standings. */
+.tv-ov-divisions {
+	list-style: none;
+	padding: 0 var(--space-3);
+}
+
+.tv-ov-divisions li + li {
+	border-top: 1px solid var(--tv-border);
+}
+
+.tv-ov-division {
+	display: grid;
+	grid-template-columns: 10px minmax(0, 1fr) auto;
+	align-items: center;
+	gap: var(--space-1) var(--space-3);
+	width: 100%;
+	min-height: 44px;
+	padding: var(--space-2) 0;
+	border: none;
+	background: none;
+	color: var(--secondary-text-color);
+	text-align: left;
+	cursor: pointer;
+}
+
+.tv-ov-division:hover .tv-ov-division-name {
+	color: var(--main-color);
+}
+
+.tv-ov-division-dot {
+	width: 10px;
+	height: 10px;
+	border-radius: 50%;
+	background: var(--tv-division-color, var(--tv-muted));
+}
+
+.tv-ov-division-text {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.tv-ov-division-name {
+	font-size: 0.9rem;
+	font-weight: 600;
+}
+
+.tv-ov-division-round {
+	font-size: 0.76rem;
+	color: var(--tv-muted);
+}
+
+.tv-ov-division-count {
+	font-size: 0.8rem;
+	color: var(--tv-muted);
+	font-variant-numeric: tabular-nums;
+}
+
+.tv-ov-division-bar {
+	grid-column: 2 / -1;
+	height: 4px;
+}
+
+@media (max-width: 768px) {
+	.tv-ov,
+	.tv-ov-main,
+	.tv-ov-side,
+	.tv-ov-full {
+		gap: var(--space-5);
+	}
+
+	/* Touch targets. The card footer only grows with the button in it. */
+	.tv-ov-action,
+	.tv-ov-chip,
+	.tv-ov-more {
+		min-height: 44px;
+	}
+
+	.tv-ov-court-foot {
+		min-height: 0;
+	}
+
+	.tv-ov-line {
+		grid-template-columns: 60px minmax(0, 1fr) auto;
+		gap: var(--space-2);
+	}
+
+	/* Two short lines read better than one truncated one at phone width. */
+	.tv-ov-line-teams {
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+
+	.tv-ov-queue-group .tv-ov-list {
+		margin-left: var(--space-3);
+	}
 }
 
 /* --- fixtures ----------------------------------------------------------- */
@@ -903,10 +1699,94 @@ body.dark .tv-division-badge {
 	margin-bottom: var(--space-3);
 }
 
+/* One line at every width: the "more" button (ToolbarMenu: print schedule,
+   results export, print all scoresheets) keeps its size and the main action
+   (Create/Edit Schedule) takes the rest. */
 .tv-toolbar-actions {
 	display: flex;
 	flex-wrap: wrap;
+	align-items: center;
 	gap: var(--space-2);
+	flex-direction: row-reverse;
+}
+
+.tv-toolbar-actions > * {
+	flex: none;
+}
+
+/* Drops below the "more" button, from its left edge — the toolbar starts at
+   the left of the page at every width, so there is always room to the right. */
+/* Its own layer at --z-menu, so the open menu sits above the fixture list on
+   phones and tablets too, where the toolbar is not sticky. */
+.tv-toolbar-menu {
+	position: relative;
+	z-index: var(--z-menu);
+	display: flex;
+}
+
+.tv-toolbar-menu-list {
+	position: absolute;
+	top: calc(100% + var(--space-1));
+	left: 0;
+	z-index: var(--z-menu);
+	display: grid;
+	min-width: 220px;
+	padding: var(--space-1);
+	border: 1px solid var(--tv-border);
+	border-radius: 12px;
+	background: var(--tv-surface);
+	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+
+.tv-toolbar-menu-item {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	min-height: 40px;
+	padding: var(--space-2) var(--space-3);
+	border: none;
+	border-radius: 8px;
+	background: none;
+	color: var(--secondary-text-color);
+	font: inherit;
+	font-size: 0.9rem;
+	text-align: left;
+	text-decoration: none;
+	white-space: nowrap;
+	cursor: pointer;
+}
+
+.tv-toolbar-menu-item svg {
+	flex: none;
+	fill: currentColor;
+}
+
+.tv-toolbar-menu-item:hover:not(:disabled),
+.tv-toolbar-menu-item:focus-visible {
+	background: rgb(from var(--main-color) r g b / 0.1);
+	color: var(--main-color);
+	outline: none;
+}
+
+.tv-toolbar-menu-item:disabled {
+	opacity: 0.55;
+	cursor: not-allowed;
+}
+
+@media (max-width: 768px) {
+	.tv-toolbar-menu-item {
+		min-height: 44px;
+	}
+}
+
+.tv-toolbar-actions > .tv-primary-action {
+	/* Basis 0, so the phone rule's width: 100% does not push it onto a line
+	   of its own; it grows into whatever the icons leave. */
+	flex: 1 1 0;
+	min-width: 10rem;
+	/* The same height as the 36px icon buttons beside it; phones raise all
+	   three to 44px further down. */
+	align-self: stretch;
 }
 
 /* Compact and inline. The filters wrap onto as many rows as they need rather
@@ -1013,6 +1893,7 @@ body.dark .tv-division-badge {
 
 .tv-round-banner-actions {
 	display: flex;
+	flex-wrap: wrap;
 	gap: var(--space-2);
 }
 
@@ -1038,7 +1919,8 @@ body.dark .tv-division-badge {
 }
 
 /* Three columns: what and where at a fixed width, the match taking whatever is
-   left, and the organiser's action. 232px is chosen to hold a court chip, a
+   left, and the organiser's actions (on desktop a fixed-width column with the
+   buttons stacked; see .tv-fixture-row-action). 232px is chosen to hold a court chip, a
    division badge and the longest realistic round name; the width being fixed is
    the point, since that is what produces the alignment. */
 .tv-fixture-row {
@@ -1048,17 +1930,214 @@ body.dark .tv-division-badge {
 	column-gap: var(--space-4);
 	padding: var(--space-4) var(--space-3);
 	background: var(--tv-surface);
+	/* Neutral by default. In a multi-division tournament the border and a
+	   background tint take the division's colour (.tv-fixture-row--division). */
 	border: 1px solid var(--tv-border);
-	/* --tv-division-color is set inline by FixtureRow only in a multi-division
-	   tournament (showDivision); a single-division tournament has nothing to
-	   differentiate and keeps the plain border, matching doc §6's "same component
-	   structure" — the accent is additive, not a restyle. */
-	border-left: 3px solid var(--tv-division-color, var(--tv-border));
 	border-radius: 10px;
+}
+
+/* Multi-division tournaments only. The solid border is what names the hue;
+   the tint carries it across the row. A live row keeps both. */
+.tv-fixture-row--division {
+	border-color: var(--tv-division-color);
+	background: color-mix(in srgb, var(--tv-division-color) var(--tv-division-tint), var(--tv-surface));
 }
 
 .tv-fixture-row--cancelled {
 	opacity: 0.65;
+}
+
+/* A live row has no style of its own: it keeps the border and background every
+   row gets (its division's, in a multi-division tournament). What sets it apart
+   is its status dot, which pulses (.tv-status-dot--live). */
+
+.tv-division-inline {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 0.78rem;
+	font-weight: 600;
+	color: var(--secondary-text-color);
+	white-space: nowrap;
+}
+
+.tv-division-chip-dot {
+	flex: none;
+	width: 9px;
+	height: 9px;
+	border-radius: 50%;
+	background: var(--tv-division-color, var(--tv-muted));
+}
+
+/* Division chips, one per division with its dot (Settings → Divisions). The
+   chosen chip is in the action blue; the dot keeps the division's colour. */
+.tv-division-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+}
+
+.tv-division-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+	min-height: 36px;
+	padding: var(--space-1) var(--space-3);
+	border: 1px solid var(--tv-border);
+	border-radius: 999px;
+	background: var(--tv-surface);
+	color: var(--secondary-text-color);
+	font-size: 0.84rem;
+	white-space: nowrap;
+	cursor: pointer;
+}
+
+.tv-division-chip:hover {
+	border-color: var(--main-color);
+}
+
+.tv-division-chip[aria-pressed='true'] {
+	border-color: var(--main-color);
+	background: rgb(from var(--main-color) r g b / 0.12);
+	color: var(--main-color);
+	font-weight: 600;
+}
+
+/* A run of finished slots, folded to one line that opens it. Dashed, like a
+   break, because it stands for rows rather than being one. */
+.tv-fold {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	width: 100%;
+	min-height: 44px;
+	margin: var(--space-2) 0;
+	padding: 0 var(--space-3);
+	border: 1px dashed var(--tv-border);
+	border-radius: 10px;
+	background: none;
+	color: var(--tv-muted);
+	font: inherit;
+	font-size: 0.88rem;
+	text-align: left;
+	cursor: pointer;
+}
+
+.tv-fold:hover {
+	border-color: var(--main-color);
+	color: var(--secondary-text-color);
+}
+
+.tv-fold-chevron {
+	flex: none;
+	fill: currentColor;
+	transform: rotate(-90deg);
+	transition: transform 0.15s ease;
+}
+
+.tv-fold.is-open .tv-fold-chevron {
+	transform: rotate(0deg);
+}
+
+/* Between the slots that have started and those that have not, today only. */
+.tv-now-line {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	margin: var(--space-2) 0;
+	font-size: 0.8rem;
+	font-weight: 700;
+	color: var(--main-color);
+	font-variant-numeric: tabular-nums;
+	scroll-margin: 120px;
+}
+
+.tv-now-line::after {
+	content: '';
+	flex: 1;
+	height: 2px;
+	border-radius: 2px;
+	background: var(--main-color);
+}
+
+/* Phones only: floats above the bottom navigation, opposite the help button. */
+.tv-jump-now {
+	display: none;
+}
+
+@media (max-width: 768px) {
+	.tv-jump-now {
+		display: inline-flex;
+		align-items: center;
+		position: fixed;
+		left: var(--space-4);
+		bottom: calc(64px + var(--space-3) + env(safe-area-inset-bottom, 0px));
+		z-index: var(--z-chrome);
+		min-height: 44px;
+		padding: 0 var(--space-4);
+		border: none;
+		border-radius: 999px;
+		background: var(--main-color);
+		color: var(--text-color);
+		font-size: 0.88rem;
+		font-weight: 600;
+		box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+		cursor: pointer;
+	}
+
+	.tv-division-chip {
+		min-height: 44px;
+	}
+}
+
+/* From 1024px the filters and actions leave the top of the list for a sticky
+   sidebar on its left: actions first, then the filters stacked. */
+@media (min-width: 1024px) {
+	.tv-fixtures--sided {
+		display: grid;
+		grid-template-columns: 240px minmax(0, 1fr);
+		gap: var(--space-6);
+		align-items: start;
+	}
+
+	.tv-fixtures--sided .tv-fixtures-toolbar {
+		position: sticky;
+		top: 96px;
+		/* Sticky makes the sidebar its own stacking context, so the More menu's
+		   z-index only counts inside it. Without one here, anything in the list
+		   that paints on its own layer (the fold chevron is transformed) drew
+		   over the menu where it opens across the list. */
+		z-index: var(--z-raised);
+		flex-direction: column;
+		align-items: stretch;
+		gap: var(--space-4);
+		margin-bottom: 0;
+	}
+
+	.tv-fixtures--sided .tv-toolbar-actions {
+		order: -1;
+	}
+
+	/* The sidebar is 240px: the main action fits beside the two icons only
+	   without the floor the wider layouts give it. */
+	.tv-fixtures--sided .tv-toolbar-actions > .tv-primary-action {
+		min-width: 0;
+	}
+
+	.tv-fixtures--sided .tv-filters {
+		flex-direction: column;
+		gap: var(--space-4);
+	}
+
+	.tv-fixtures--sided .tv-filter select,
+	.tv-fixtures--sided .tv-filter input {
+		width: 100%;
+		max-width: none;
+	}
+
+	.tv-fixtures-main {
+		min-width: 0;
+	}
 }
 
 /* The left column: status and match number, then court, division and round, then
@@ -1134,32 +2213,70 @@ body.dark .tv-division-badge {
 	gap: var(--space-1);
 }
 
-/* One dot per row, first thing in the left column, so the statuses read straight
-   down the list. Blue upcoming, green live, red completed, muted cancelled. The row's
-   left edge stays the neutral border on every status: this is the only place a
-   status is encoded, so there is nothing for it to disagree with. */
+/* Desktop: the actions get a fixed-width column of their own on the far right,
+   stacked one above the other. The column is the same width on every row —
+   two buttons, one or none — so the scores beside it sit at the same distance
+   from the right edge on every row. The buttons keep their full 44px size and
+   20px icons; two stacked are what sets the height of a row that has them. */
+@media (min-width: 769px) {
+	.tv-fixture-row {
+		grid-template-columns: 232px minmax(0, 1fr) 44px;
+	}
+
+	.tv-fixture-row-action {
+		grid-column: 3;
+		flex-direction: column;
+		gap: 2px;
+	}
+}
+
+/* The live indicator: a red dot, first thing on a live fixture row and beside
+   the court name on a live On court now card. Only live matches have one —
+   other statuses read from the row itself. Red in --tv-live, a pure, darker red
+   kept apart from --error-color (an orange-leaning red) so "live" is never
+   mistaken for "something went wrong". */
 .tv-status-dot {
 	display: block;
 	width: 10px;
 	height: 10px;
 	border-radius: 50%;
-	background: var(--tv-muted);
+	background: var(--tv-live);
 }
 
-.tv-status-dot--upcoming {
-	background: var(--main-color);
-}
+/* A live match's dot pulses: a red copy of it grows out from behind and
+   fades, once every 1.6s. It is the only thing that marks a live row apart
+   from the rest, so it moves rather than recolouring the row. Still for anyone
+   who has asked for reduced motion; the red colour still says live.
 
+   transform and opacity rather than an animated box-shadow: a shadow colour
+   written with rgb(from …) does not interpolate between keyframes and came out
+   transparent mid-pulse. */
 .tv-status-dot--live {
-	background: var(--success-color);
+	position: relative;
 }
 
-.tv-status-dot--completed {
-	background: var(--error-color);
+@media (prefers-reduced-motion: no-preference) {
+	.tv-status-dot--live::after {
+		content: '';
+		position: absolute;
+		inset: 0;
+		border-radius: 50%;
+		background: var(--tv-live);
+		animation: tv-live-pulse 1.6s ease-out infinite;
+	}
 }
 
-.tv-status-dot--cancelled {
-	background: var(--tv-muted);
+@keyframes tv-live-pulse {
+	0% {
+		transform: scale(1);
+		opacity: 0.6;
+	}
+
+	70%,
+	100% {
+		transform: scale(2.4);
+		opacity: 0;
+	}
 }
 
 /* The middle column: one line per team, each of name, sets won and per-set
@@ -1192,12 +2309,27 @@ body.dark .tv-division-badge {
 	text-align: right;
 }
 
+/* Per-set scores, before sets won (TeamLine in FixtureRow.jsx). One fixed-width
+   cell per set so the two teams' scores line up in columns, and the set's
+   winner bold at full strength — the same as TeamScoreLine on the Overview. */
 .tv-team-scores {
+	display: inline-flex;
+	justify-content: flex-end;
+	gap: 0.4em;
 	font-size: 0.78rem;
 	font-variant-numeric: tabular-nums;
 	white-space: nowrap;
-	text-align: right;
 	color: var(--tv-muted);
+}
+
+.tv-team-scores > span {
+	min-width: 1.3em;
+	text-align: right;
+}
+
+.tv-team-scores .is-set-won {
+	font-weight: 700;
+	color: var(--secondary-text-color);
 }
 
 .tv-round-label {
@@ -1347,43 +2479,106 @@ body.dark .tv-division-badge {
 	margin-bottom: var(--space-1);
 }
 
-/* auto margin, not just position in the flex row: DivisionSelector renders
-   nothing for a single-division tournament, which can leave this as the
-   toolbar's only child. justify-content: space-between only pins it right
-   when there is something on the other side to space *from*. */
-.tv-standings-progress-action {
-	margin-left: auto;
-}
-
 .tv-standings-groups-toolbar {
 	display: flex;
 	justify-content: flex-end;
 	margin-bottom: var(--space-3);
 }
 
-.tv-stage-tabs {
-	display: flex;
-	gap: var(--space-1);
+/* One card per stage, in playing order, each with its status. A stage still to
+   come is shown but disabled, so the reader sees what is left. */
+.tv-stage-cards {
+	display: grid;
+	grid-auto-flow: column;
+	grid-auto-columns: minmax(0, 1fr);
+	gap: var(--space-2);
 	margin-bottom: var(--space-4);
 }
 
-.tv-stage-tab {
-	padding: var(--space-2) var(--space-4);
+.tv-stage-card {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 2px;
+	min-width: 0;
+	min-height: 56px;
+	padding: var(--space-2) var(--space-3);
 	border: 1px solid var(--tv-border);
-	border-radius: 999px;
+	border-radius: 12px;
 	background: var(--tv-surface);
-	color: var(--tv-muted);
-	font-size: 0.85rem;
-	font-weight: 600;
-	white-space: nowrap;
+	color: var(--secondary-text-color);
+	text-align: left;
 	cursor: pointer;
 }
 
-.tv-stage-tab.active {
-	border-color: transparent;
+.tv-stage-card:disabled {
+	cursor: default;
+	opacity: 0.6;
+}
+
+.tv-stage-card--active {
+	border-color: var(--main-color);
+	box-shadow: inset 0 0 0 1px var(--main-color);
+}
+
+.tv-stage-card-label {
+	font-size: 1rem;
+	font-weight: 700;
+	overflow-wrap: anywhere;
+}
+
+.tv-stage-card--active .tv-stage-card-label {
+	color: var(--main-color);
+}
+
+.tv-stage-card-status {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 0.78rem;
+	color: var(--tv-muted);
+}
+
+.tv-stage-card-status::before {
+	content: '';
+	flex: none;
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: var(--tv-border);
+}
+
+.tv-stage-card-status--done::before {
+	background: var(--tv-muted);
+}
+
+.tv-stage-card-status--live::before {
+	background: var(--success-color);
+}
+
+.tv-stage-card-status--ready {
+	color: var(--main-color);
+	font-weight: 600;
+}
+
+.tv-stage-card-status--ready::before {
 	background: var(--main-color);
-	/* Filled surface, so the white token is the right one here. */
-	color: var(--text-color);
+}
+
+/* The tables, with the next-round preview beside them from 1024px and above
+   them below that. */
+.tv-standings-body {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-4);
+}
+
+.tv-standings-main {
+	min-width: 0;
+}
+
+.tv-standings-body > .tv-next-round {
+	order: -1;
 }
 
 .tv-standings-round + .tv-standings-round {
@@ -1565,6 +2760,277 @@ body.dark .tv-division-badge {
 	color: var(--tv-muted);
 }
 
+/* Qualification. Rows going through get a light success tint; the line sits
+   under the places every pool is guaranteed. The tint is layered over the
+   surface rather than replacing it, so the sticky rank and team cells stay
+   opaque while the figures scroll under them. */
+.tv-standings-cut-note {
+	margin: 0 0 var(--space-3);
+	font-size: 0.84rem;
+	color: var(--tv-muted);
+}
+
+.tv-standings-table .tv-standings-row--through th,
+.tv-standings-table .tv-standings-row--through td {
+	background:
+		linear-gradient(rgb(from var(--success-color) r g b / 0.1), rgb(from var(--success-color) r g b / 0.1)),
+		var(--tv-surface);
+}
+
+.tv-standings-table .tv-standings-row--cut th,
+.tv-standings-table .tv-standings-row--cut td {
+	border-bottom: 2px solid var(--success-color);
+}
+
+/* Phones: one card per pool. Five figures a row; a tap opens the rest. */
+.tv-pool-card {
+	border: 1px solid var(--tv-border);
+	border-radius: 12px;
+	background: var(--tv-surface);
+	overflow: hidden;
+}
+
+.tv-pool-card-head,
+.tv-pool-card-summary {
+	display: grid;
+	grid-template-columns: 22px minmax(0, 1fr) 22px 40px 44px 16px;
+	align-items: center;
+	gap: var(--space-2);
+	padding: 0 var(--space-3);
+	font-variant-numeric: tabular-nums;
+}
+
+.tv-pool-card-head {
+	min-height: 32px;
+	border-bottom: 1px solid var(--tv-border);
+	font-size: 0.72rem;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	color: var(--tv-muted);
+	text-align: right;
+}
+
+.tv-pool-card-rows {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+
+.tv-pool-card-row + .tv-pool-card-row {
+	border-top: 1px solid var(--tv-border);
+}
+
+.tv-pool-card-row--through {
+	background: rgb(from var(--success-color) r g b / 0.1);
+}
+
+.tv-pool-card-row--cut {
+	border-bottom: 2px solid var(--success-color);
+}
+
+.tv-pool-card-row--cut + .tv-pool-card-row {
+	border-top: none;
+}
+
+.tv-pool-card-summary {
+	width: 100%;
+	min-height: 48px;
+	border: none;
+	background: transparent;
+	color: var(--secondary-text-color);
+	font: inherit;
+	font-size: 0.9rem;
+	text-align: right;
+	cursor: pointer;
+}
+
+.tv-pool-card-rank {
+	text-align: center;
+	color: var(--tv-muted);
+}
+
+.tv-pool-card-team {
+	min-width: 0;
+	text-align: left;
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+
+.tv-pool-card-chevron {
+	transform: rotate(-90deg);
+	color: var(--tv-muted);
+	transition: transform 160ms ease-out;
+}
+
+.tv-pool-card-chevron--open {
+	transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.tv-pool-card-chevron {
+		transition: none;
+	}
+}
+
+.tv-pool-card-detail {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: var(--space-3) var(--space-2);
+	margin: 0;
+	padding: var(--space-1) var(--space-3) var(--space-3) calc(var(--space-3) + 22px + var(--space-2));
+	font-size: 0.82rem;
+}
+
+.tv-pool-card-detail dt {
+	font-size: 0.72rem;
+	color: var(--tv-muted);
+}
+
+.tv-pool-card-detail dd {
+	margin: 0;
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+	color: var(--secondary-text-color);
+}
+
+.tv-pool-card-form {
+	grid-column: 1 / -1;
+}
+
+.tv-form {
+	display: inline-flex;
+	gap: 4px;
+}
+
+.tv-form-chip {
+	display: inline-grid;
+	place-items: center;
+	width: 22px;
+	height: 22px;
+	border-radius: 6px;
+	font-size: 0.72rem;
+	font-weight: 700;
+}
+
+.tv-form-chip--won {
+	background: rgb(from var(--success-color) r g b / 0.16);
+	color: var(--success-color);
+}
+
+.tv-form-chip--lost {
+	background: var(--tv-surface-alt);
+	color: var(--tv-muted);
+}
+
+.tv-form-empty {
+	font-weight: 400;
+	color: var(--tv-muted);
+}
+
+/* Next-round preview. */
+.tv-next-round {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	padding: var(--space-4);
+	border: 1px solid var(--tv-border);
+	border-radius: 12px;
+	background: var(--tv-surface);
+}
+
+.tv-next-round-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-2);
+}
+
+.tv-next-round-eyebrow {
+	margin: 0;
+	font-size: 0.74rem;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	color: var(--tv-muted);
+}
+
+.tv-next-round-name {
+	margin: 0;
+	font-size: 1.05rem;
+}
+
+.tv-next-round-sub,
+.tv-next-round-note {
+	margin: 0;
+	font-size: 0.84rem;
+	color: var(--tv-muted);
+}
+
+.tv-next-round-matchups {
+	list-style: none;
+	margin: var(--space-1) 0;
+	padding: 0;
+}
+
+.tv-next-round-matchup {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-1) var(--space-2);
+	padding: var(--space-2) 0;
+}
+
+.tv-next-round-matchup + .tv-next-round-matchup {
+	border-top: 1px solid var(--tv-border);
+}
+
+.tv-next-round-vs {
+	font-size: 0.78rem;
+	color: var(--tv-muted);
+}
+
+.tv-next-round-tag {
+	padding: 1px 8px;
+	border: 1px solid var(--tv-border);
+	border-radius: 999px;
+	font-size: 0.72rem;
+	color: var(--tv-muted);
+}
+
+.tv-next-round-start {
+	justify-content: center;
+	margin-top: var(--space-1);
+}
+
+@media (max-width: 767.98px) {
+	.tv-standings-group .tv-table-scroll,
+	.tv-standings-groups-toolbar {
+		display: none;
+	}
+}
+
+@media (min-width: 768px) {
+	.tv-pool-card {
+		display: none;
+	}
+}
+
+@media (min-width: 1024px) {
+	.tv-standings-body--sided {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) 300px;
+		gap: var(--space-5);
+		align-items: start;
+	}
+
+	.tv-standings-body > .tv-next-round {
+		order: 0;
+		position: sticky;
+		top: 96px;
+	}
+}
+
 /* --- knockout bracket --------------------------------------------------- */
 
 /* Half the gap between rounds. Both stubs and the vertical connector are
@@ -1739,9 +3205,21 @@ body.dark .tv-division-badge {
 	font-style: italic;
 }
 
+/* Side by side where there is room: a division playing down to 16th has a
+   block per placement round, and a single column of them would run long. */
+.tv-bracket-placements {
+	display: flex;
+	flex-wrap: wrap;
+	column-gap: var(--space-5);
+}
+
 .tv-bracket-placement {
 	max-width: 240px;
 	margin-top: var(--space-5);
+}
+
+.tv-bracket-placement .tv-bracket-match + .tv-bracket-match {
+	margin-top: var(--space-2);
 }
 
 /* --- teams -------------------------------------------------------------- */
@@ -1757,54 +3235,103 @@ body.dark .tv-division-badge {
 	gap: var(--space-2);
 }
 
-/* One card per pool, two per row once there's room. Single column below
-   768px, matching the mobile toggle showing one pane at a time. */
-.tv-teams-groups {
-	display: grid;
-	grid-template-columns: 1fr;
-	gap: var(--space-4);
+/* Pools view: a heading per pool (neutral letter tile, name, rule) with its
+   team cards under it, two to a row from 768px. */
+.tv-pools {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-5);
 }
 
-/* Mirrors .tv-bracket-match / .tv-bracket-match-head / .tv-bracket-participant
-   (the knockout MatchCard) rather than reusing those selectors — a pool card
-   has no match outcome or winner to show, and the two stay free to change
-   independently. */
-.tv-teams-group-card {
-	border: 1px solid var(--tv-border);
-	border-radius: 10px;
-	background: var(--tv-surface);
-	overflow: hidden;
-}
-
-.tv-teams-group-card-head {
-	padding: var(--space-2) var(--space-3);
-	background: var(--tv-surface-alt);
-	font-size: 0.72rem;
-	color: var(--tv-muted);
-	text-transform: uppercase;
-	letter-spacing: 0.04em;
-}
-
-.tv-teams-group-card-row {
+.tv-pool-head {
 	display: flex;
 	align-items: center;
 	gap: var(--space-2);
-	padding: var(--space-2) var(--space-3);
-	font-size: 0.85rem;
+	margin-bottom: var(--space-2);
+}
+
+.tv-pool-name {
+	margin: 0;
+	font-size: 0.95rem;
 	color: var(--secondary-text-color);
-	overflow-wrap: anywhere;
 }
 
-.tv-teams-group-card-row + .tv-teams-group-card-row {
-	border-top: 1px solid var(--tv-border);
+.tv-pool-rule {
+	flex: 1;
+	height: 1px;
+	background: var(--tv-border);
 }
 
-.tv-teams-group-card-seed {
-	flex: 0 0 auto;
-	min-width: 1.5em;
-	color: var(--tv-muted);
+.tv-pool-teams {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: var(--space-2);
+}
+
+.tv-pool-team {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	min-width: 0;
+	min-height: 56px;
+	padding: var(--space-2) var(--space-3);
+	border: 1px solid var(--tv-border);
+	border-radius: 10px;
+	background: var(--tv-surface);
+}
+
+.tv-pool-team .tv-team {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.tv-pool-seed {
+	flex: none;
+	display: grid;
+	place-items: center;
+	min-width: 30px;
+	height: 24px;
+	padding: 0 7px;
+	border: 1px solid var(--tv-border);
+	border-radius: 999px;
+	background: var(--tv-surface-alt);
 	font-size: 0.75rem;
+	font-weight: 700;
 	font-variant-numeric: tabular-nums;
+	color: var(--tv-muted);
+}
+
+/* A pool letter. Neutral: identity colours belong to divisions. */
+.tv-pool-tile {
+	flex: none;
+	display: inline-grid;
+	place-items: center;
+	width: 26px;
+	height: 26px;
+	border: 1px solid var(--tv-border);
+	border-radius: 7px;
+	background: var(--tv-surface-alt);
+	font-size: 0.8rem;
+	font-weight: 800;
+	color: var(--secondary-text-color);
+}
+
+/* The pool this seed moves to when saved: ringed in the action blue. */
+.tv-pool-tile--changed {
+	border-color: var(--main-color);
+	box-shadow: 0 0 0 2px rgb(from var(--main-color) r g b / 0.35);
+	color: var(--main-color);
+}
+
+/* A seed a pots draw places at random on save: outlined, not yet filled in. */
+.tv-pool-tile--pending {
+	border-style: dashed;
+	border-color: var(--tv-muted);
+	background: transparent;
+	color: var(--tv-muted);
 }
 
 .tv-team-row {
@@ -1874,13 +3401,44 @@ body.dark .tv-division-badge {
 	border-color: var(--main-color);
 }
 
+/* A team whose pool changes with the pending seeding. */
+.tv-team-row--moved {
+	border-color: rgb(from var(--main-color) r g b / 0.6);
+	background: rgb(from var(--main-color) r g b / 0.08);
+}
+
+.tv-teams-legend {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-2) var(--space-4);
+	margin: var(--space-3) 0 0;
+	font-size: 0.8rem;
+	color: var(--tv-muted);
+}
+
+.tv-teams-legend span {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+}
+
 /* The order is the seeding, and nothing else in this tab says so. Shown in both
    states: a handle that has silently gone missing reads as a fault rather than
    as a rule. */
 .tv-teams-seed-note {
+	display: flex;
+	align-items: center;
+	gap: var(--space-1);
 	margin: 0 0 var(--space-2);
 	color: var(--tv-muted);
 	font-size: 0.85rem;
+}
+
+/* The "?" that replaced the seeding note above the team list. */
+.tv-teams-help {
+	display: flex;
+	justify-content: flex-end;
+	margin: calc(-1 * var(--space-2)) 0 var(--space-1);
 }
 
 .tv-team-actions {
@@ -2085,69 +3643,61 @@ body.dark .tv-division-badge {
 	min-width: 0;
 }
 
-/* Classic divisions: Generated Groups beside the Team List, split by a
-   vertical rule so the two read as separate sections rather than one
-   continuous area. Below 768px there's no room for both, so the icon toggle
-   above switches between them instead of stacking. */
-.tv-teams-view-toggle {
-	display: inline-flex;
-	padding: var(--space-1);
-	margin-bottom: var(--space-3);
-	border-radius: 14px;
-	background: var(--tv-surface);
-	border: 1px solid var(--tv-border);
-}
-
-.tv-teams-view-toggle button {
-	background: transparent;
-	color: var(--tv-muted);
-	padding: var(--space-2) var(--space-3);
-	border-radius: 10px;
-	display: inline-flex;
+/* A Classic division's count and its Pools / Full list switch, at every
+   width. A segmented control: the chosen half fills with the action blue. */
+.tv-teams-bar {
+	display: flex;
 	align-items: center;
-	justify-content: center;
-	border: var(--background-color);
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: var(--space-2) var(--space-3);
+	margin-bottom: var(--space-3);
+	justify-content: end;
 }
 
-.tv-teams-view-toggle button.active {
+.tv-teams-bar .tv-fixtures-count {
+	margin: 0;
+}
+
+.tv-teams-view-toggle,
+.tv-seg {
+	display: inline-flex;
+	padding: 3px;
+	border: 1px solid var(--tv-border);
+	border-radius: 999px;
+	background: var(--tv-surface);
+}
+
+.tv-teams-view-toggle button,
+.tv-seg button {
+	min-height: 36px;
+	padding: 0 var(--space-4);
+	border: none;
+	border-radius: 999px;
+	background: transparent;
+	color: var(--secondary-text-color);
+	font-size: 0.86rem;
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.tv-teams-view-toggle button[aria-pressed='true'],
+.tv-seg button[aria-pressed='true'] {
 	background: var(--main-color);
+	/* Filled surface, so the white token is the right one. */
+	color: var(--text-color);
 }
 
-.tv-teams-columns-groups,
-.tv-teams-columns-list {
-	display: none;
-}
-
-.tv-teams-columns-groups--active,
-.tv-teams-columns-list--active {
-	display: block;
+@media (max-width: 768px) {
+	.tv-teams-view-toggle button,
+	.tv-seg button {
+		min-height: 44px;
+	}
 }
 
 @media (min-width: 768px) {
-	.tv-teams-view-toggle {
-		display: none;
-	}
-
-	/* Unequal on purpose: two group cards per row need more width than the
-	   team list does. */
-	.tv-teams-columns {
-		display: grid;
-		grid-template-columns: 1.15fr 1fr;
-		gap: var(--space-5);
-	}
-
-	.tv-teams-groups {
-		grid-template-columns: 1fr 1fr;
-	}
-
-	.tv-teams-columns-groups,
-	.tv-teams-columns-list {
-		display: block;
-	}
-
-	.tv-teams-columns-groups {
-		padding-right: var(--space-5);
-		border-right: 4px solid var(--tv-border);
+	.tv-pool-teams {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
 	}
 
 	/* Non-Classic divisions: the flat team list splits into two columns,
@@ -2160,6 +3710,579 @@ body.dark .tv-division-badge {
 		grid-template-columns: 1fr 1fr;
 		grid-template-rows: repeat(var(--tv-team-rows-count, 1), min-content);
 		column-gap: var(--space-4);
+	}
+}
+
+/* --- settings ----------------------------------------------------------- */
+
+/* The organiser-only Settings tab. Built from the overview band and card, the
+   filter selects and the inline form; only the list rows and the Danger Zone
+   are its own. */
+.tv-settings-note,
+.tv-settings-empty {
+	margin: 0 0 var(--space-3);
+	font-size: 0.86rem;
+	color: var(--tv-muted);
+}
+
+.tv-settings-empty {
+	margin-bottom: 0;
+}
+
+/* The editor suggestions float under the add field. The card has to let them
+   out, and sit above the bands after it, which isolate their own stacking. */
+.tv-info-card--combobox {
+	overflow: visible;
+	z-index: 1;
+}
+
+.tv-editor-field {
+	position: relative;
+}
+
+.tv-editor-suggestions {
+	position: absolute;
+	top: 100%;
+	left: 0;
+	right: 0;
+	z-index: 1;
+	margin: var(--space-1) 0 0;
+	padding: var(--space-1);
+	list-style: none;
+	border: 1px solid var(--tv-border);
+	border-radius: 9px;
+	background: var(--tv-surface);
+	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+
+.tv-editor-suggestion {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-2);
+	padding: var(--space-2);
+	border-radius: 6px;
+	color: var(--secondary-text-color);
+	font-size: 0.9rem;
+	cursor: pointer;
+}
+
+.tv-editor-suggestion:hover,
+.tv-editor-suggestion.is-active {
+	background: var(--tv-surface-alt);
+}
+
+.tv-editor-suggestion-note {
+	font-size: 0.72rem;
+	color: var(--tv-muted);
+	white-space: nowrap;
+}
+
+.tv-settings-list {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.tv-settings-list--cards {
+	display: grid;
+	gap: var(--space-3);
+}
+
+.tv-settings-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+	padding: var(--space-2) 0;
+}
+
+.tv-settings-list .tv-settings-row + .tv-settings-row {
+	border-top: 1px solid var(--tv-border);
+}
+
+/* Wraps rather than squeezing the name, since the actions take most of a phone's
+   width on their own. */
+.tv-settings-row--collaborator {
+	flex-wrap: wrap;
+}
+
+.tv-settings-row-actions {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.tv-settings-row-name {
+	margin: 0;
+	font-weight: 600;
+	color: var(--secondary-text-color);
+	overflow-wrap: anywhere;
+}
+
+.tv-settings-division .tv-division-card-header {
+	margin-bottom: var(--space-3);
+}
+
+.tv-settings-division .tv-settings-note {
+	margin: var(--space-3) 0 0;
+}
+
+.tv-settings-danger {
+	border-color: rgb(from var(--error-color) r g b / 0.45);
+}
+
+.tv-settings-danger .tv-settings-row {
+	padding: 0;
+}
+
+.tv-settings-danger .tv-settings-note {
+	margin: var(--space-1) 0 0;
+}
+
+.tv-danger-action {
+	flex: 0 0 auto;
+	padding: var(--space-2) var(--space-4);
+	border: 1px solid var(--error-color);
+	border-radius: 999px;
+	background: none;
+	color: var(--error-color);
+	font-size: 0.88rem;
+	font-weight: 600;
+	white-space: nowrap;
+	cursor: pointer;
+}
+
+.tv-danger-action:hover:not(:disabled) {
+	background: var(--error-color);
+	color: var(--text-color);
+}
+
+.tv-danger-action:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+/* The frame: sections stacked, with a list on the left from 768px that jumps
+   between them. Below that, each section is an accordion whose closed row
+   shows its current value. */
+.tv-settings-sections {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-6);
+	min-width: 0;
+}
+
+.tv-settings-section {
+	/* Clears the sticky site header when the list scrolls a section into view. */
+	scroll-margin-top: 96px;
+}
+
+/* The heading and its "?" (the subtitle that sat here moved into help). */
+.tv-settings-section-head {
+	display: flex;
+	align-items: center;
+	gap: var(--space-1);
+	margin-bottom: var(--space-2);
+}
+
+.tv-settings-section-head .tv-band-heading {
+	margin-bottom: 0;
+}
+
+/* Phones: the "?" opens the accordion body, since it cannot sit inside the
+   accordion's own button. */
+.tv-settings-section-help {
+	display: flex;
+	justify-content: flex-end;
+	margin: calc(-1 * var(--space-2)) 0 var(--space-1);
+}
+
+.tv-settings-section-sub {
+	margin: 0 0 var(--space-3);
+	font-size: 0.86rem;
+	color: var(--tv-muted);
+}
+
+.tv-settings-nav ul {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.tv-settings-nav-item {
+	width: 100%;
+	min-height: 40px;
+	padding: var(--space-2) var(--space-3);
+	border: none;
+	border-radius: 8px;
+	background: none;
+	color: var(--tv-muted);
+	font-size: 0.9rem;
+	font-weight: 600;
+	text-align: left;
+	cursor: pointer;
+}
+
+.tv-settings-nav-item:hover {
+	background: var(--tv-surface-alt);
+	color: var(--secondary-text-color);
+}
+
+.tv-settings-nav-item[aria-current='true'] {
+	background: rgb(from var(--main-color) r g b / 0.12);
+	color: var(--main-color);
+}
+
+.tv-settings-nav-item--danger {
+	color: var(--error-color);
+}
+
+@media (min-width: 768px) {
+	.tv-settings {
+		display: grid;
+		grid-template-columns: 200px minmax(0, 1fr);
+		gap: var(--space-6);
+		align-items: start;
+	}
+
+	.tv-settings-nav {
+		position: sticky;
+		top: 96px;
+	}
+}
+
+/* Phone accordions. Flat rows in one bordered list. */
+@media (max-width: 767.98px) {
+	.tv-settings-sections {
+		gap: 0;
+		border: 1px solid var(--tv-border);
+		border-radius: 14px;
+		background: var(--tv-surface);
+		overflow: visible;
+	}
+
+	.tv-settings-section + .tv-settings-section {
+		border-top: 1px solid var(--tv-border);
+	}
+
+	.tv-settings-section-body {
+		padding: 0 var(--space-3) var(--space-4);
+	}
+}
+
+.tv-settings-acc-heading {
+	margin: 0;
+	font-size: inherit;
+}
+
+.tv-settings-acc {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	width: 100%;
+	min-height: 56px;
+	padding: var(--space-2) var(--space-3);
+	border: none;
+	background: none;
+	color: var(--secondary-text-color);
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.tv-settings-acc-title {
+	flex: 1 1 auto;
+	min-width: 0;
+	font-size: 0.98rem;
+	font-weight: 700;
+}
+
+.tv-settings-section--danger .tv-settings-acc-title {
+	color: var(--error-color);
+}
+
+.tv-settings-acc-summary {
+	flex: 0 1 auto;
+	min-width: 0;
+	font-size: 0.84rem;
+	color: var(--tv-muted);
+	text-align: right;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.tv-settings-acc-chevron {
+	flex: none;
+	color: var(--tv-muted);
+	transform: rotate(-90deg);
+	transition: transform 160ms ease-out;
+}
+
+.tv-settings-acc-chevron--open {
+	transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.tv-settings-acc-chevron {
+		transition: none;
+	}
+}
+
+/* Collaborators: what each role can do. */
+.tv-role-grid-wrap {
+	margin-bottom: var(--space-4);
+}
+
+.tv-role-grid {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 0.86rem;
+}
+
+.tv-role-grid th,
+.tv-role-grid td {
+	padding: var(--space-2);
+	border-bottom: 1px solid var(--tv-border);
+	text-align: center;
+	color: var(--secondary-text-color);
+}
+
+.tv-role-grid thead th {
+	font-size: 0.74rem;
+	font-weight: 600;
+	color: var(--tv-muted);
+	vertical-align: bottom;
+}
+
+.tv-role-grid .tv-role-grid-what {
+	text-align: left;
+	font-weight: 400;
+}
+
+.tv-role-grid tbody th.tv-role-grid-what {
+	width: 50%;
+}
+
+.tv-role-grid td.tv-role-grid-yes {
+	font-weight: 700;
+	color: var(--success-color);
+}
+
+.tv-role-grid td.tv-role-grid-no {
+	color: var(--tv-muted);
+}
+
+.tv-role-grid-wrap .tv-settings-note {
+	margin: var(--space-2) 0 0;
+}
+
+/* Scoresheets: one card per template, the one in use ringed. */
+.tv-template-cards {
+	display: grid;
+	gap: var(--space-2);
+	margin: 0 0 var(--space-3);
+	padding: 0;
+	list-style: none;
+}
+
+.tv-template-card {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: var(--space-2) var(--space-3);
+	padding: var(--space-3);
+	border: 1px solid var(--tv-border);
+	border-radius: 12px;
+	background: var(--tv-surface);
+}
+
+.tv-template-card--in-use {
+	border-color: var(--main-color);
+	box-shadow: inset 0 0 0 1px var(--main-color);
+}
+
+.tv-template-card--upload {
+	border-style: dashed;
+	background: transparent;
+}
+
+.tv-template-card--loading {
+	justify-content: flex-start;
+	font-size: 0.86rem;
+	color: var(--tv-muted);
+}
+
+.tv-template-card-body {
+	flex: 1 1 220px;
+	min-width: 0;
+}
+
+/* The card's body is the control that chooses it. Its ::after stretches over the
+   whole card, so a click anywhere on it chooses; the actions sit above that
+   layer so "Edit fields" stays its own target. */
+.tv-template-card:has(.tv-template-card-choose) {
+	position: relative;
+}
+
+.tv-template-card-choose {
+	padding: 0;
+	border: none;
+	background: none;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.tv-template-card-choose[aria-pressed='true'] {
+	cursor: default;
+}
+
+.tv-template-card-choose:disabled {
+	cursor: default;
+}
+
+.tv-template-card-choose::after {
+	content: '';
+	position: absolute;
+	inset: 0;
+	border-radius: 12px;
+}
+
+.tv-template-card-choose:focus-visible {
+	outline: none;
+}
+
+.tv-template-card-choose:focus-visible::after {
+	outline: 2px solid var(--main-color);
+	outline-offset: 2px;
+}
+
+.tv-template-card:has(.tv-template-card-choose[aria-pressed='false']:hover:not(:disabled)) {
+	border-color: var(--main-color);
+}
+
+.tv-template-card-name {
+	display: block;
+	margin: 0;
+	font-weight: 700;
+	color: var(--secondary-text-color);
+	overflow-wrap: anywhere;
+}
+
+.tv-template-card-meta,
+.tv-template-card-warning {
+	display: block;
+	margin: 2px 0 0;
+	font-size: 0.8rem;
+	color: var(--tv-muted);
+}
+
+.tv-template-card-warning {
+	color: var(--warning-color);
+}
+
+.tv-template-card-actions {
+	position: relative;
+	z-index: 1;
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+}
+
+.tv-template-card-badge {
+	padding: 2px 10px;
+	border-radius: 999px;
+	background: rgb(from var(--main-color) r g b / 0.14);
+	color: var(--main-color);
+	font-size: 0.76rem;
+	font-weight: 700;
+}
+
+/* Tournament status: three steps, the current one marked. */
+.tv-status-steps {
+	display: grid;
+	gap: var(--space-3);
+	margin: 0 0 var(--space-4);
+	padding: 0;
+	list-style: none;
+}
+
+.tv-status-step {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--space-3);
+}
+
+.tv-status-step-marker {
+	flex: none;
+	display: grid;
+	place-items: center;
+	width: 26px;
+	height: 26px;
+	border: 1px solid var(--tv-border);
+	border-radius: 50%;
+	font-size: 0.78rem;
+	font-weight: 700;
+	color: var(--tv-muted);
+}
+
+.tv-status-step--done .tv-status-step-marker {
+	background: var(--tv-surface-alt);
+}
+
+.tv-status-step--current .tv-status-step-marker {
+	border-color: var(--main-color);
+	background: var(--main-color);
+	/* Filled surface, so the white token is the right one. */
+	color: var(--text-color);
+}
+
+.tv-status-step-text {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding-top: 3px;
+}
+
+.tv-status-step-label {
+	font-weight: 700;
+	color: var(--secondary-text-color);
+}
+
+.tv-status-step--upcoming .tv-status-step-label {
+	color: var(--tv-muted);
+}
+
+.tv-status-step-note {
+	font-size: 0.82rem;
+	color: var(--tv-muted);
+}
+
+@media (min-width: 768px) {
+	.tv-status-steps {
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+	}
+}
+
+@media (max-width: 767.98px) {
+	.tv-settings-section-body .tv-icon-button:not(.tv-icon-button--icon),
+	.tv-settings-section-body .tv-primary-action {
+		min-height: 44px;
+	}
+}
+
+@media (max-width: 768px) {
+	.tv-settings-danger .tv-settings-row {
+		flex-direction: column;
+		align-items: stretch;
 	}
 }
 
@@ -2295,27 +4418,6 @@ body.dark .tv-division-badge {
 		margin-top: var(--space-5);
 	}
 
-	/* The three columns become two rows: the teams need the full width far more
-	   than the outcome needs to sit beside them. */
-	.tv-fixture-preview {
-		grid-template-columns: minmax(0, 1fr) auto;
-		gap: var(--space-1) var(--space-2);
-	}
-
-	.tv-fixture-preview-meta {
-		grid-column: 1;
-	}
-
-	.tv-fixture-preview-outcome {
-		grid-column: 2;
-		grid-row: 1;
-		justify-self: end;
-	}
-
-	.tv-fixture-preview-teams {
-		grid-column: 1 / -1;
-	}
-
 	/* The three columns become three bands: the meta, the teams, then the action.
 	   There is no width here for a fixed left column, and the teams need all of
 	   what there is. */
@@ -2343,9 +4445,14 @@ body.dark .tv-division-badge {
 		grid-column: 1 / -1;
 	}
 
-	/* Band three, where there is room for the word beside the icon. */
+	/* Band three, where there is room for the word beside the icon. Each
+	   action (wrapped by IconTooltip) takes an equal share of the band. */
 	.tv-row-action {
 		width: 100%;
+	}
+
+	.tv-fixture-row-action > .icon-tooltip-anchor {
+		flex: 1 1 0;
 	}
 
 	.tv-row-action-label {
@@ -2383,16 +4490,11 @@ body.dark .tv-division-badge {
 		color: var(--tv-muted);
 	}
 
-	/* The round button drops below the selector rather than competing with it
-	   for the row. Both stay full width so neither is a small target. */
+	/* The division selector takes the full row, so it is never a small target. */
 	.tv-standings-toolbar {
 		align-items: stretch;
 		flex-direction: column;
 		gap: var(--space-2);
-	}
-
-	.tv-standings-progress-action {
-		margin-left: 0;
 	}
 
 	.tv-standings-table th,
@@ -2419,18 +4521,52 @@ body.dark .tv-division-badge {
 	.tv-filter select,
 	.tv-filter input,
 	.tv-inline-form-field input,
+	.tv-inline-form .tv-filter select,
+	.tv-settings-row-actions select,
 	.tv-division-dropdown select,
 	.tv-division-pill,
 	.tv-primary-action,
-	.tv-stage-tab,
 	.tv-subtle-action,
+	.tv-icon-button,
 	.tv-retry,
 	.tv-division-card-actions button {
 		min-height: 44px;
 	}
 
+	/* Found by the redesign's final validation: text-sized buttons that were
+	   tappable at 21-26px. The group heading and the Overview link grow in
+	   place; the colour swatch keeps its look and grows its hit area instead,
+	   since a 44px ring would dwarf the division name beside it. */
+	.tv-fixture-group-heading {
+		align-items: center;
+		min-height: 44px;
+		margin-bottom: var(--space-1);
+	}
+
+	.tv-ov-link {
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
+	}
+
+	.tv-division-colour-toggle {
+		position: relative;
+	}
+
+	.tv-division-colour-toggle::after {
+		content: '';
+		position: absolute;
+		inset: -9px;
+	}
+
 	.tv-subtle-action {
 		padding-inline: 14px;
+	}
+
+	/* On a line of their own every time, so a long name and a short one line up. */
+	.tv-settings-row-actions {
+		width: 100%;
+		justify-content: space-between;
 	}
 
 	/* The label is the target — it wraps the switch and its text — so the
@@ -2472,6 +4608,499 @@ body.dark .tv-division-badge {
 	}
 
 	.tv-toolbar-actions {
-		margin: 0 auto;
+		width: 100%;
 	}
+}
+
+/* --- settings: division rules -------------------------------------------- */
+
+/* One division's rules: Ranking, Tiebreak deciders and Placement matches, each a
+   panel, stacked at every width. Nothing here sits side by side. */
+.tv-rules {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-4);
+	max-width: 760px;
+}
+
+.tv-rules-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+}
+
+.tv-rules-copy {
+	min-height: 44px;
+}
+
+.tv-rules-division {
+	margin: 0;
+	font-size: 0.86rem;
+	color: var(--tv-muted);
+}
+
+.tv-rules-division strong {
+	color: var(--secondary-text-color);
+}
+
+.tv-rules-panel {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+	overflow: visible;
+}
+
+.tv-rules-panel-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: var(--space-3);
+}
+
+.tv-rules-panel-head > div:first-child {
+	flex: 1 1 220px;
+	min-width: 0;
+}
+
+/* The Matchups panel's header controls: Reshuffle (when random) beside the
+   By seed / Random toggle. */
+.tv-rules-panel-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.tv-rules-panel-head h3 {
+	margin: 0;
+	font-size: 1rem;
+	color: var(--secondary-text-color);
+}
+
+.tv-rules-panel-title {
+	display: flex;
+	align-items: center;
+	gap: var(--space-1);
+}
+
+.tv-rules-panel-head p {
+	margin: 2px 0 0;
+	font-size: 0.86rem;
+	color: var(--tv-muted);
+}
+
+.tv-rules-panel .tv-settings-note {
+	margin: 0;
+}
+
+.tv-seg button:disabled,
+.tv-preset:disabled,
+.tv-stepper button:disabled,
+.tv-decider-button:disabled {
+	opacity: 0.45;
+	cursor: not-allowed;
+}
+
+/* The pool draw's three options. A column on a phone, a row from 768px. */
+.tv-draw-options {
+	display: grid;
+	grid-template-columns: 1fr;
+	gap: var(--space-2);
+}
+
+.tv-draw-option {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-1);
+	min-width: 0;
+	min-height: 56px;
+	padding: var(--space-3);
+	border: 2px solid var(--tv-border);
+	border-radius: 10px;
+	background: var(--tv-surface);
+	font-family: inherit;
+	text-align: left;
+	cursor: pointer;
+	transition: border-color 0.2s ease;
+}
+
+.tv-draw-option:hover:not(:disabled) {
+	border-color: var(--tv-muted);
+}
+
+.tv-draw-option[aria-pressed='true'] {
+	border-color: var(--main-color);
+}
+
+/* Dimmed when it cannot be changed, but the chosen one keeps its border so the
+   panel still says which draw is in force. */
+.tv-draw-option:disabled {
+	cursor: not-allowed;
+}
+
+.tv-draw-option:disabled:not([aria-pressed='true']) {
+	opacity: 0.45;
+}
+
+.tv-draw-option-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-2);
+}
+
+/* Seeds per pool, one row a pool. */
+.tv-draw-grid {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+	margin-top: auto;
+	padding-top: var(--space-2);
+	font-size: 0.7rem;
+	font-weight: 700;
+	font-variant-numeric: tabular-nums;
+	color: var(--tv-muted);
+}
+
+.tv-draw-grid-row {
+	display: flex;
+	align-items: center;
+	gap: 3px;
+}
+
+.tv-draw-grid-row b {
+	width: 16px;
+}
+
+.tv-draw-grid-row span {
+	display: grid;
+	place-items: center;
+	width: 24px;
+	height: 20px;
+	border: 1px solid var(--tv-border);
+	border-radius: 4px;
+	background: var(--tv-surface-alt);
+}
+
+.tv-draw-redraw {
+	min-height: 44px;
+	border-color: var(--tv-border);
+}
+
+@media (min-width: 768px) {
+	.tv-draw-options {
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+	}
+}
+
+/* The placement options can run to eight; they wrap rather than scroll. */
+.tv-seg--wrap {
+	flex-wrap: wrap;
+	border-radius: 22px;
+}
+
+.tv-presets {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.tv-preset {
+	display: inline-flex;
+	align-items: center;
+	min-height: 36px;
+	padding: 0 var(--space-3);
+	border: 1px solid var(--tv-border);
+	border-radius: 999px;
+	background: var(--tv-surface);
+	color: var(--secondary-text-color);
+	font-size: 0.82rem;
+	font-weight: 600;
+	cursor: pointer;
+}
+
+@media (max-width: 768px) {
+	.tv-preset {
+		min-height: 44px;
+	}
+}
+
+.tv-preset:hover:not(:disabled) {
+	border-color: var(--main-color);
+}
+
+.tv-preset[aria-pressed='true'] {
+	border-color: var(--main-color);
+	background: rgb(from var(--main-color) r g b / 0.12);
+	color: var(--main-color);
+}
+
+.tv-points,
+.tv-deciders,
+.tv-ladder {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.tv-points-row {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	align-items: center;
+	gap: var(--space-3);
+	min-height: 56px;
+	padding: var(--space-1) 0;
+	border-top: 1px solid var(--tv-border);
+}
+
+.tv-points-row:first-child {
+	border-top: none;
+}
+
+.tv-points-label {
+	display: block;
+	font-size: 0.9rem;
+	font-weight: 600;
+	color: var(--secondary-text-color);
+}
+
+.tv-points-hint {
+	display: block;
+	font-size: 0.8rem;
+	color: var(--tv-muted);
+}
+
+.tv-stepper {
+	display: inline-flex;
+	align-items: center;
+	border: 1px solid var(--tv-border);
+	border-radius: 10px;
+	overflow: hidden;
+	background: var(--tv-surface);
+}
+
+.tv-stepper button {
+	width: 44px;
+	height: 44px;
+	border: none;
+	background: var(--tv-surface-alt);
+	color: var(--secondary-text-color);
+	font-size: 1.15rem;
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.tv-stepper output {
+	min-width: 40px;
+	text-align: center;
+	font-size: 0.95rem;
+	font-weight: 700;
+	font-variant-numeric: tabular-nums;
+	color: var(--secondary-text-color);
+}
+
+.tv-rules-radios {
+	display: flex;
+	flex-direction: column;
+}
+
+.tv-rules-radio {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	min-height: 56px;
+	padding: var(--space-1) 0;
+	border-top: 1px solid var(--tv-border);
+	cursor: pointer;
+}
+
+.tv-rules-radio:first-child {
+	border-top: none;
+}
+
+.tv-rules-radio input {
+	flex: none;
+	width: 20px;
+	height: 20px;
+	margin: 0;
+	accent-color: var(--main-color);
+}
+
+.tv-deciders {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+}
+
+.tv-decider {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	min-width: 0;
+	min-height: 56px;
+	padding: var(--space-1) var(--space-2);
+	border: 1px solid var(--tv-border);
+	border-radius: 10px;
+	background: var(--tv-surface);
+}
+
+.tv-decider--dragging {
+	opacity: 0.45;
+}
+
+.tv-decider--over {
+	border-color: var(--main-color);
+}
+
+.tv-decider--pinned {
+	border-style: dashed;
+	background: var(--tv-surface-alt);
+}
+
+/* Touch has no HTML5 drag, so the handle is offered to a fine pointer only.
+   The up and down buttons are on every row either way. */
+.tv-decider-grip {
+	display: none;
+}
+
+@media (pointer: fine) {
+	.tv-decider-grip {
+		display: inline-flex;
+	}
+}
+
+.tv-decider-lock {
+	flex: none;
+	display: inline-grid;
+	place-items: center;
+	width: 28px;
+	color: var(--tv-muted);
+}
+
+@media not (pointer: fine) {
+	.tv-decider-lock {
+		display: none;
+	}
+}
+
+.tv-decider-number {
+	flex: none;
+	width: 22px;
+	text-align: center;
+	font-weight: 700;
+	font-variant-numeric: tabular-nums;
+	color: var(--main-color);
+}
+
+.tv-decider--pinned .tv-decider-number {
+	color: var(--tv-muted);
+}
+
+.tv-decider-text {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.tv-decider-actions {
+	flex: none;
+	display: inline-flex;
+	gap: var(--space-1);
+}
+
+.tv-decider-button {
+	display: inline-grid;
+	place-items: center;
+	width: 44px;
+	height: 44px;
+	padding: 0;
+	border: 1px solid var(--tv-border);
+	border-radius: 8px;
+	background: var(--tv-surface);
+	color: var(--tv-muted);
+	cursor: pointer;
+}
+
+/* Stroke icons. The app's own icons are filled, and a rule for those reaches
+   every svg inside a button. */
+.tv-decider-button svg,
+.tv-decider-lock svg {
+	fill: none;
+}
+
+.tv-decider-button:hover:not(:disabled) {
+	border-color: var(--main-color);
+	color: var(--main-color);
+}
+
+.tv-placement-pick {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2) var(--space-3);
+}
+
+.tv-ladder {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-1);
+}
+
+.tv-ladder-row {
+	display: grid;
+	grid-template-columns: 48px minmax(0, 1fr) auto;
+	align-items: center;
+	gap: var(--space-2);
+	min-height: 40px;
+	padding: var(--space-1) var(--space-3);
+	border: 1px solid transparent;
+	border-radius: 8px;
+	font-size: 0.88rem;
+	color: var(--secondary-text-color);
+}
+
+.tv-ladder-row b {
+	font-variant-numeric: tabular-nums;
+}
+
+.tv-ladder-row--played {
+	border-color: rgb(from var(--main-color) r g b / 0.3);
+	background: rgb(from var(--main-color) r g b / 0.09);
+	font-weight: 600;
+}
+
+.tv-ladder-row--ranked {
+	border: 1px dashed var(--tv-border);
+	color: var(--tv-muted);
+}
+
+.tv-ladder-row--pool {
+	background: var(--tv-surface-alt);
+	color: var(--tv-muted);
+}
+
+.tv-ladder-badge {
+	padding: 2px var(--space-2);
+	border: 1px solid var(--tv-border);
+	border-radius: 999px;
+	background: var(--tv-surface);
+	font-size: 0.74rem;
+	font-weight: 700;
+	color: var(--tv-muted);
+	white-space: nowrap;
+}
+
+.tv-ladder-badge--default {
+	border-color: rgb(from var(--main-color) r g b / 0.35);
+	color: var(--main-color);
+}
+
+/* How a standings table is ranked, said once under the round's tables. */
+.tv-standings-rules {
+	margin: var(--space-3) 0 0;
+	font-size: 0.8rem;
+	color: var(--tv-muted);
 }

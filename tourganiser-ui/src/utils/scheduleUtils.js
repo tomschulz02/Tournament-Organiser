@@ -1,4 +1,4 @@
-import { flattenFixtures } from '../components/tournament/fixtureUtils';
+import { flattenFixtures, roundHolding } from '../components/tournament/fixtureUtils';
 import { divisionColorStyle } from './divisionColors';
 
 export const SCHEDULE_VERSION = 1;
@@ -11,6 +11,78 @@ export const DEFAULT_SLOT_MINUTES = 30;
 // a single column of rows and reads better portrait — the same pairing
 // scheduleExportDocument.js's @page rules have always used.
 export const DEFAULT_PRINT_ORIENTATION = { grid: 'landscape', list: 'portrait' };
+
+// The generator's rules and preferences, as the organiser last generated with
+// them. Stored at settings.generator — see docs/schedule.md. Presentation of a
+// choice, not a constraint on entries: the server stores it as given.
+//
+// A null duration or rest means "not chosen": the duration falls back to the
+// grid's slotMinutes and the rest to the duration, which is what both always
+// came out at before they were saved.
+export const DEFAULT_GENERATOR_SETTINGS = {
+	fixtureDurationMinutes: null,
+	restEnabled: true,
+	restMinutes: null,
+	maxPerDayEnabled: false,
+	maxMatchesPerDay: 3,
+	maxWaitEnabled: false,
+	maxWaitMinutes: 120,
+	knockoutGapEnabled: false,
+	knockoutGapMinutes: null,
+	fitAll: true,
+	allowOverrun: false,
+	spreadDays: false,
+	courtAffinity: true,
+	groupDivisions: true,
+	assignOfficials: false,
+	// Round name -> match length in minutes, for the rounds that differ from the
+	// default. A round not named here takes fixtureDurationMinutes.
+	roundDurations: {},
+};
+
+function readRoundDurations(raw) {
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+
+	return Object.fromEntries(
+		Object.entries(raw)
+			.map(([round, minutes]) => [round, readCount(minutes, 1)])
+			.filter(([round, minutes]) => round && minutes !== null)
+	);
+}
+
+function readCount(value, minimum) {
+	if (value === null || value === undefined || value === '') return null;
+	const number = Number(value);
+	return Number.isFinite(number) && number >= minimum ? Math.round(number) : null;
+}
+
+// null in, null out: a schedule that has never been generated has no saved
+// rules, and the panel shows the defaults. Anything else is read key by key, so
+// a payload from before a key existed takes that key's default.
+export function normaliseGeneratorSettings(raw) {
+	if (!raw || typeof raw !== 'object') return null;
+
+	const flag = (key) => (typeof raw[key] === 'boolean' ? raw[key] : DEFAULT_GENERATOR_SETTINGS[key]);
+
+	return {
+		fixtureDurationMinutes: readCount(raw.fixtureDurationMinutes, 1),
+		restEnabled: flag('restEnabled'),
+		restMinutes: readCount(raw.restMinutes, 0),
+		maxPerDayEnabled: flag('maxPerDayEnabled'),
+		maxMatchesPerDay: readCount(raw.maxMatchesPerDay, 1) ?? DEFAULT_GENERATOR_SETTINGS.maxMatchesPerDay,
+		maxWaitEnabled: flag('maxWaitEnabled'),
+		maxWaitMinutes: readCount(raw.maxWaitMinutes, 0) ?? DEFAULT_GENERATOR_SETTINGS.maxWaitMinutes,
+		knockoutGapEnabled: flag('knockoutGapEnabled'),
+		knockoutGapMinutes: readCount(raw.knockoutGapMinutes, 0),
+		fitAll: flag('fitAll'),
+		allowOverrun: flag('allowOverrun'),
+		spreadDays: flag('spreadDays'),
+		courtAffinity: flag('courtAffinity'),
+		groupDivisions: flag('groupDivisions'),
+		assignOfficials: flag('assignOfficials'),
+		roundDurations: readRoundDurations(raw.roundDurations),
+	};
+}
 
 export function createScheduleId(prefix = 'schedule') {
 	return `${prefix}_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
@@ -263,6 +335,7 @@ export function buildEmptySchedule({ startDate, endDate, existingDays = [] }) {
 			dayStartTime: DEFAULT_SCHEDULE_START,
 			dayEndTime: DEFAULT_SCHEDULE_END,
 			slotMinutes: DEFAULT_SLOT_MINUTES,
+			generator: null,
 		},
 		// null per type means "nothing saved, compute the smart default" — see
 		// normalisePrintLayouts. A brand-new schedule has never been printed.
@@ -532,6 +605,7 @@ export function normaliseSchedule(rawSchedule, { startDate, endDate }) {
 			dayStartTime: rawSchedule.settings?.dayStartTime || DEFAULT_SCHEDULE_START,
 			dayEndTime: rawSchedule.settings?.dayEndTime || DEFAULT_SCHEDULE_END,
 			slotMinutes: Number(rawSchedule.settings?.slotMinutes) || DEFAULT_SLOT_MINUTES,
+			generator: normaliseGeneratorSettings(rawSchedule.settings?.generator),
 		},
 		print: normalisePrintLayouts(rawSchedule.print),
 	};
@@ -611,7 +685,157 @@ export function findEntryConflict(entries, candidate, ignoreEntryId = null) {
 	});
 }
 
-export function validateScheduleEntry(schedule, candidate, ignoreEntryId = null) {
+// The formatter's own sentinel for a knockout slot with no team bound yet.
+const UNBOUND_TEAM_NAME = 'TBD';
+
+// The teams a fixture actually commits, as keys that cannot collide across divisions.
+//
+// An unbound knockout slot carries a placeholder rather than a team — `Rank 1`,
+// `Winner of SF1`, `TBD` — and constrains nothing, which is how the server's validator
+// treats a null `team_1`. Conflating two divisions' "Rank 1" would forbid two semifinals
+// from ever running at once.
+//
+// Ids where the payload carries them, names only as a fallback, and the division scopes
+// both — two divisions may well each have a "Team A".
+export function getTeams(fixture) {
+	return [1, 2]
+		.map((side) => ({ key: getTeamKey(fixture, side), name: fixture[`team${side}`] || '' }))
+		.filter((team) => team.key !== null);
+}
+
+export function getTeamKey(fixture, side) {
+	const scope = fixture.division_id ?? '';
+	const id = fixture[`team_${side}_id`];
+
+	if (id) return `${scope}:${id}`;
+	if (fixture[`team_${side}_placeholder`]) return null;
+
+	const name = fixture[`team${side}`];
+	if (!name || name === UNBOUND_TEAM_NAME) return null;
+
+	return `${scope}:${name}`;
+}
+
+// How long a fixture is when it first goes on the board: its round's own length, then
+// the schedule's match length, then the grid's slot. Only ever a starting point. Once
+// placed, an entry's length is its own.
+export function getFixtureDefaultLength(fixture, settings = {}) {
+	const generator = settings.generator;
+	const roundLength = fixture ? generator?.roundDurations?.[roundHolding(fixture.round)] : null;
+
+	return Number(roundLength) || Number(generator?.fixtureDurationMinutes) || Number(settings.slotMinutes) || DEFAULT_SLOT_MINUTES;
+}
+
+// The settings with new match lengths written in. They live at settings.generator with
+// the rest of what Auto-schedule reads, and a schedule that has never been generated has
+// no generator settings yet, so it starts from the defaults.
+export function withMatchLengths(settings, lengths) {
+	return { generator: { ...(settings.generator ?? DEFAULT_GENERATOR_SETTINGS), ...lengths } };
+}
+
+// How close a dropped entry has to come to its neighbour to butt up against it.
+export const NEIGHBOUR_SNAP_MINUTES = 7;
+
+// A gap this short between two of a team's matches is worth a warning. Not the
+// generator's minimum rest: this warns, and never refuses.
+export const BACK_TO_BACK_MINUTES = 15;
+
+function entriesSharingCourt(entries, { day, courtId, ignoreEntryId = null }) {
+	return entries.filter(
+		(entry) =>
+			entry.id !== ignoreEntryId &&
+			entry.day === day &&
+			(entry.courtId === courtId || entry.courtId === null || courtId === null),
+	);
+}
+
+// Moves a start time to touch a neighbour on the same court, if one is within reach,
+// choosing whichever is nearest. Everything is minutes from midnight.
+export function snapToNeighbour(entries, { day, courtId, start, length, ignoreEntryId = null }) {
+	let best = start;
+	let nearest = NEIGHBOUR_SNAP_MINUTES + 1;
+
+	entriesSharingCourt(entries, { day, courtId, ignoreEntryId }).forEach((entry) => {
+		const candidates = [timeToMinutes(entry.endTime), timeToMinutes(entry.startTime) - length];
+
+		candidates.forEach((candidate) => {
+			const distance = Math.abs(start - candidate);
+
+			if (distance < nearest) {
+				nearest = distance;
+				best = candidate;
+			}
+		});
+	});
+
+	return best;
+}
+
+// The first start at or after `from` where `length` minutes are free on this court, or
+// null if there is no such time before `latestEnd`.
+export function findNextFreeStart(entries, { day, courtId, from, length, latestEnd, ignoreEntryId = null }) {
+	const blocking = entriesSharingCourt(entries, { day, courtId, ignoreEntryId })
+		.map((entry) => ({ start: timeToMinutes(entry.startTime), end: timeToMinutes(entry.endTime) }))
+		.sort((left, right) => left.start - right.start);
+	let start = from;
+
+	blocking.forEach((entry) => {
+		if (start < entry.end && start + length > entry.start) start = entry.end;
+	});
+
+	return start + length <= latestEnd ? start : null;
+}
+
+function describeCourtConflict(schedule, conflict) {
+	if (conflict.type === 'break') return `${conflict.title || 'A break'} runs until ${conflict.endTime}`;
+
+	return `${getCourtName(schedule, conflict.courtId)} is in use until ${conflict.endTime}`;
+}
+
+// What, if anything, is wrong with putting this entry here. A severity of 'error' is a
+// placement the server would refuse on save, so it is refused now, with its reason. A
+// 'warning' is allowed. Round order and court division limits stay with the server.
+export function getPlacementProblem(schedule, candidate, fixturesById = {}, ignoreEntryId = null) {
+	const conflict = findEntryConflict(schedule.entries, candidate, ignoreEntryId);
+	if (conflict) return { severity: 'error', message: describeCourtConflict(schedule, conflict) };
+
+	const fixture = candidate.type === 'fixture' ? fixturesById[candidate.fixtureId] : null;
+	if (!fixture) return null;
+
+	const teams = getTeams(fixture);
+	const start = timeToMinutes(candidate.startTime);
+	const end = timeToMinutes(candidate.endTime);
+	let warning = null;
+
+	for (const other of schedule.entries) {
+		const otherFixture = other.type === 'fixture' ? fixturesById[other.fixtureId] : null;
+
+		if (otherFixture && other.id !== ignoreEntryId && other.id !== candidate.id && other.day === candidate.day) {
+			const otherKeys = getTeams(otherFixture).map((team) => team.key);
+			const shared = teams.find((team) => otherKeys.includes(team.key));
+
+			if (shared) {
+				const otherStart = timeToMinutes(other.startTime);
+				const otherEnd = timeToMinutes(other.endTime);
+
+				if (start < otherEnd && end > otherStart) {
+					return {
+						severity: 'error',
+						message: `${shared.name} is playing on ${getCourtName(schedule, other.courtId)} until ${other.endTime}`,
+					};
+				}
+
+				if (Math.max(otherStart - end, start - otherEnd) < BACK_TO_BACK_MINUTES) {
+					warning = { severity: 'warning', message: `Back to back for ${shared.name}` };
+				}
+			}
+		}
+	}
+
+	return warning;
+}
+
+export function validateScheduleEntry(schedule, candidate, ignoreEntryId = null, fixturesById = {}) {
 	if (!candidate.day) return 'Choose a schedule day.';
 	if (schedule.days.find((day) => day.date === candidate.day)?.enabled === false) {
 		return 'This day is excluded from scheduling.';
@@ -621,12 +845,9 @@ export function validateScheduleEntry(schedule, candidate, ignoreEntryId = null)
 	if (candidate.type === 'fixture' && !candidate.fixtureId) return 'Select a fixture to schedule.';
 	if (candidate.type === 'break' && !candidate.title?.trim()) return 'Enter a break title.';
 
-	const conflict = findEntryConflict(schedule.entries, candidate, ignoreEntryId);
-	if (conflict) {
-		return 'That timeslot overlaps an existing schedule entry.';
-	}
+	const problem = getPlacementProblem(schedule, candidate, fixturesById, ignoreEntryId);
 
-	return '';
+	return problem?.severity === 'error' ? `${problem.message}.` : '';
 }
 
 export function upsertScheduleEntry(schedule, nextEntry) {
@@ -727,10 +948,9 @@ export function buildGridRowTimes(schedule, bounds) {
 // Where an entry sits on that axis, in rows. rowStart is a 1-based grid line and
 // the entry occupies rowStart through rowStart + rowSpan - 1.
 //
-// This is the PRINTED grid's arithmetic. The board stopped using it on
-// 2026-09-10 and positions its blocks from getEntryDayPlacement's minutes
-// instead; a sheet of paper has no way to draw a block at an arbitrary offset
-// and keep the row it is in legible, so print keeps whole rows.
+// Only the page-break editor's preview still reads this, to say what a row holds.
+// The board and the printed grid both draw an entry from getEntryDayPlacement's
+// minutes, at its own start and length.
 //
 // Arithmetic in minutes rather than a lookup in the row list, so an entry's drawn
 // position and a cell's occupied state are derived from the same expression and
@@ -839,6 +1059,7 @@ export function serialiseScheduleForSave(schedule) {
 			dayStartTime: schedule.settings.dayStartTime,
 			dayEndTime: schedule.settings.dayEndTime,
 			slotMinutes: schedule.settings.slotMinutes,
+			generator: normaliseGeneratorSettings(schedule.settings.generator),
 		},
 		print: serialisePrintLayouts(schedule.print),
 	};
@@ -895,6 +1116,19 @@ export function getEntrySecondary(entry, fixturesById) {
 
 	const context = `${fixture.round} - Match ${fixture.matchNo}`;
 	return fixture.divisionName ? `${fixture.divisionName} - ${context}` : context;
+}
+
+// The pool letter for a board card's badge ("Pool B" -> "B"). The API sets
+// `pool` only on a non-knockout round with two or more pools, so a knockout
+// fixture or a single-pool round has none and shows no badge. The subtitle
+// already names the pool, but compact and tiny cards hide it; the badge is what
+// tells pools apart at every size.
+export function getEntryPoolLetter(entry, fixturesById) {
+	if (entry.type === 'break') return null;
+
+	const match = /^pool\s+(\S+)$/i.exec(String(fixturesById[entry.fixtureId]?.pool ?? '').trim());
+
+	return match ? match[1] : null;
 }
 
 export function getEntryOfficials(entry) {

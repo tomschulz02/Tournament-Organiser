@@ -2,7 +2,7 @@ import CreateModal from './CreateModal';
 import FormatSchematic from './FormatSchematic';
 import Icon from '../Icons';
 import LoadingScreen from '../LoadingScreen';
-import { getFormatLabel } from './divisionFormats';
+import { getFormatLabel, getMatchupDrawLabel, getPoolDrawLabel } from './divisionFormats';
 import { totalMatches } from './divisionPreview';
 
 // Classic reads its match count from pools and a knockout stage. League has
@@ -76,8 +76,9 @@ export default function ReviewModal({ details, divisions, isCreating, onClose, o
 	return (
 		<CreateModal
 			titleId="ct-review-modal-title"
+			helpTopic="create-tournament"
+			helpSection="reviewing"
 			title="Review your tournament"
-			subtitle="Nothing has been created yet. Check it over, then confirm."
 			size="large"
 			onClose={onClose}
 			footer={footer}>
@@ -142,12 +143,22 @@ function ReviewDivision({ division }) {
 							<dt>Advancing</dt>
 							<dd>{division.knockout_teams}</dd>
 						</div>
+						<div className="ct-review-fact">
+							<dt>Pool draw</dt>
+							<dd>{getPoolDrawLabel(division.pool_draw)}</dd>
+						</div>
 					</>
 				)}
 				{division.type === 'league' && (
 					<div className="ct-review-fact">
 						<dt>{division.roundRobinMode === 'limited' ? 'Games per team' : 'Legs'}</dt>
 						<dd>{division.roundRobinMode === 'limited' ? division.gamesPerTeam : division.roundRobinLegs}</dd>
+					</div>
+				)}
+				{division.type === 'league' && division.roundRobinMode === 'limited' && (
+					<div className="ct-review-fact">
+						<dt>Matchups</dt>
+						<dd>{getMatchupDrawLabel(division.matchup_draw)}</dd>
 					</div>
 				)}
 				<div className="ct-review-fact">

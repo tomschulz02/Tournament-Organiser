@@ -3,6 +3,8 @@ import { tournamentRepository } from "../repositories/tournament.repository.js";
 import { userRepository } from "../repositories/users.repository.js";
 import { divisionsRepository } from "../repositories/divisions.repository.js";
 import { fixturesRepository } from "../repositories/fixtures.repository.js";
+import { editorsRepository } from "../repositories/editors.repository.js";
+import { ORGANISER, ROLE_LABELS, assertCan, capabilitiesFor, resolveRole } from "../utils/tournamentPermissions.js";
 import { divisionService } from "./divisions.service.js";
 import { getISODate, getLongDate } from "../utils/DateHandler.js";
 import { formatTournamentViewPayload } from "../utils/tournamentViewFormatter.js";
@@ -10,6 +12,7 @@ import { validateSchedule } from "../utils/scheduleValidator.js";
 import { AppError } from "../errors.js";
 import { assertText } from "../utils/validation.js";
 import { buildChangeKey } from "../utils/etag.js";
+import { MAX_DIVISIONS_PER_TOURNAMENT } from "../config/limits.js";
 
 const db = DatabaseConnection();
 
@@ -22,6 +25,26 @@ const TOURNAMENT_NAME_MAX = 100;
 const TOURNAMENT_DESCRIPTION_MAX = 2000;
 const TOURNAMENT_LOCATION_MAX = 50;
 
+// How two division names are compared: trimmed and case-insensitive, the same
+// comparison createDivision makes between team names. A name that is missing or
+// not text has no key and is left for createDivision to refuse.
+function divisionNameKey(name) {
+    return typeof name === "string" ? name.trim().toLowerCase() : "";
+}
+
+// Refuses a division whose name another division of the tournament already has.
+// `taken` is a Set of keys and gains this one, so a payload of several divisions
+// is checked against itself by passing the same Set each time.
+function assertDivisionNameFree(name, taken) {
+    const key = divisionNameKey(name);
+    if (key === "") return;
+
+    if (taken.has(key)) {
+        throw new AppError("DUPLICATE_DIVISION", { details: { name: name.trim() } });
+    }
+    taken.add(key);
+}
+
 async function createTournament(tournamentData, userId) {
     const details = tournamentData?.details;
     if (!details) {
@@ -32,6 +55,15 @@ async function createTournament(tournamentData, userId) {
     assertText(details.location, "location", { max: TOURNAMENT_LOCATION_MAX });
     // description is the one nullable free-text column of the three.
     assertText(details.description, "description", { max: TOURNAMENT_DESCRIPTION_MAX, required: false });
+
+    if (tournamentData.divisions.length > MAX_DIVISIONS_PER_TOURNAMENT) {
+        throw new AppError("TOO_MANY_DIVISIONS");
+    }
+
+    const takenNames = new Set();
+    for (const division of tournamentData.divisions) {
+        assertDivisionNameFree(division.name, takenNames);
+    }
 
     // One transaction for the whole creation: the tournament, its divisions,
     // their teams and their fixtures commit together or not at all.
@@ -61,12 +93,18 @@ async function fetchTournaments() {
     return groupTournamentsByStatus(formatTournamentDates(tournaments));
 }
 
-// The Profile page's two lists. Both flat, most-recent-first, unlike
+// The Profile page's lists. All flat, most-recent-first, unlike
 // fetchTournaments' status grouping — Profile's lists are simpler on purpose.
 // See docs/decisions.md.
 
 async function getMyTournaments(userId) {
     const tournaments = await tournamentRepository.getTournamentsByCreator(userId);
+
+    return formatTournamentDates(tournaments);
+}
+
+async function getCollaboratingTournaments(userId) {
+    const tournaments = await tournamentRepository.getTournamentsByCollaborator(userId);
 
     return formatTournamentDates(tournaments);
 }
@@ -124,21 +162,50 @@ async function fetchTournamentDetails(tournamentId, viewerUserId = null) {
         fixturesRepository.getFixturesByDivisionIds(divisionIds)
     ]);
 
+    // A public view costs no extra query, and neither does the organiser's.
+    const role = await resolveRole(tournamentId, tournament.created_by, viewerUserId);
+
     const fixturesByDivisionId = groupByDivisionId(fixtures);
     const view = formatTournamentViewPayload({
         tournament,
         divisions,
         teamsByDivisionId,
-        fixturesByDivisionId
+        fixturesByDivisionId,
+        // Who entered each result is for the people entering them. Everyone
+        // else is handed no attribution at all, not an empty one.
+        attribution: role ? await buildAttribution(tournament, fixtures, viewerUserId) : null
     });
 
     return {
-        creator: viewerUserId !== null && viewerUserId === tournament.created_by,
+        creator: role === ORGANISER,
+        role,
+        can: capabilitiesFor(role),
         // Derived from rows already loaded, so this costs no extra query. The
         // controller turns it into an ETag; it is not part of the payload.
         changeKey: buildChangeKey({ tournament, divisions }),
         view
     };
+}
+
+// The same change key fetchTournamentDetails returns, from one light query
+// instead of the whole view, so the controller can answer a matching
+// If-None-Match before building anything.
+//
+// It goes through buildChangeKey itself, with the divisions' latest stamp
+// standing in for all of them: the greatest of (tournament, max of divisions)
+// is the greatest of (tournament, every division), so the two keys cannot
+// differ. One definition of the key, not two. Null when the tournament does not
+// exist — the full path then answers its 404.
+async function getTournamentChangeKey(tournamentId) {
+    const stamps = await tournamentRepository.getChangeStamps(tournamentId);
+    if (!stamps) {
+        return null;
+    }
+
+    return buildChangeKey({
+        tournament: { last_update: stamps.tournament_update },
+        divisions: [{ last_update: stamps.division_update }]
+    });
 }
 
 // --- lifecycle --------------------------------------------------------------
@@ -149,7 +216,7 @@ async function fetchTournamentDetails(tournamentId, viewerUserId = null) {
 // zero rows affected for both.
 
 async function startTournament(tournamentId, userId) {
-    const tournament = await loadOwnedTournament(tournamentId, userId);
+    const tournament = await loadTournamentFor(tournamentId, userId, "manageSetup");
 
     if (statusOf(tournament) === "Ongoing") {
         throw new AppError("TOURNAMENT_ALREADY_STARTED");
@@ -164,7 +231,7 @@ async function startTournament(tournamentId, userId) {
 }
 
 async function endTournament(tournamentId, userId) {
-    const tournament = await loadOwnedTournament(tournamentId, userId);
+    const tournament = await loadTournamentFor(tournamentId, userId, "manageSetup");
 
     if (statusOf(tournament) === "Not Started") {
         throw new AppError("TOURNAMENT_NOT_STARTED");
@@ -183,7 +250,7 @@ async function endTournament(tournamentId, userId) {
 // there is no state a half-played tournament could otherwise be left in. It is
 // not silent: the client confirms first, naming what the cascade takes with it.
 async function deleteTournament(tournamentId, userId) {
-    await loadOwnedTournament(tournamentId, userId);
+    await loadTournamentFor(tournamentId, userId, "deleteTournament");
 
     await tournamentRepository.deleteTournament(tournamentId);
 
@@ -205,11 +272,21 @@ async function deleteTournament(tournamentId, userId) {
 // through the same path. The transaction exists because createDivision requires
 // a client and writes three tables.
 async function addDivision(tournamentId, userId, division) {
-    const tournament = await loadOwnedTournament(tournamentId, userId);
+    const tournament = await loadTournamentFor(tournamentId, userId, "manageSetup");
 
     if (statusOf(tournament) !== "Not Started") {
         throw new AppError("TOURNAMENT_ALREADY_STARTED");
     }
+
+    // Read outside the transaction, so two adds racing at the cap can both pass.
+    // Accepted: the cap bounds the cost of a request, and one division over it
+    // is not the cost it exists to stop.
+    const existing = await divisionsRepository.getDivisionsByTournamentId(tournamentId);
+    if (existing.length >= MAX_DIVISIONS_PER_TOURNAMENT) {
+        throw new AppError("TOO_MANY_DIVISIONS");
+    }
+
+    assertDivisionNameFree(division.name, new Set(existing.map((entry) => divisionNameKey(entry.name))));
 
     return await db.withTransaction(async (client) =>
         divisionService.createDivision(division, tournamentId, userId, client)
@@ -236,7 +313,7 @@ async function addDivision(tournamentId, userId, division) {
 // Reading the fixtures before taking the lock would leave a window where both
 // orders lose. See docs/schedule.md, "Who writes this column".
 async function updateSchedule(tournamentId, userId, schedule) {
-    const tournament = await loadOwnedTournament(tournamentId, userId);
+    const tournament = await loadTournamentFor(tournamentId, userId, "editSchedule");
 
     return await db.withTransaction(async (client) => {
         await tournamentRepository.getScheduleForUpdate(tournamentId, client);
@@ -274,7 +351,7 @@ async function updateSchedule(tournamentId, userId, schedule) {
 // which is entirely the frontend's job (see docs/handover-scoresheets.md), so
 // this validates only that the shape is one of those, not which kind it is.
 async function updateScoresheetTemplate(tournamentId, userId, templateKey) {
-    await loadOwnedTournament(tournamentId, userId);
+    await loadTournamentFor(tournamentId, userId, "manageSetup");
 
     if (templateKey !== null && templateKey !== undefined) {
         assertText(templateKey, "scoresheetTemplate", { max: 200 });
@@ -285,17 +362,42 @@ async function updateScoresheetTemplate(tournamentId, userId, templateKey) {
     return { id: tournamentId, scoresheet_template: templateKey ?? null };
 }
 
-// requireAuth proves the caller is logged in. This proves the tournament is
-// theirs, and is the tournament-level counterpart of progression's loadDivision.
-async function loadOwnedTournament(tournamentId, userId) {
+// Names and roles for everyone who has entered a result in this tournament, keyed
+// by user id. The role is the one they hold now: someone removed as a collaborator
+// is still named on the results they entered, but with no role beside their name.
+async function buildAttribution(tournament, fixtures, viewerUserId) {
+    const ids = [...new Set(fixtures.map((fixture) => fixture.entered_by).filter(Boolean))];
+    if (ids.length === 0) {
+        return new Map();
+    }
+
+    const [users, editors] = await Promise.all([
+        userRepository.getUsernamesByIds(ids),
+        editorsRepository.getEditors(tournament.id)
+    ]);
+    const roles = new Map(editors.map((editor) => [editor.id, editor.role]));
+
+    return new Map(
+        users.map((user) => [
+            user.id,
+            {
+                name: user.username,
+                role: ROLE_LABELS[user.id === tournament.created_by ? ORGANISER : roles.get(user.id)] ?? null,
+                self: user.id === viewerUserId
+            }
+        ])
+    );
+}
+
+// requireAuth proves the caller is logged in. This proves their role covers this
+// capability, and is the tournament-level counterpart of progression's loadDivision.
+async function loadTournamentFor(tournamentId, userId, capability) {
     const tournament = await tournamentRepository.getTournamentById(tournamentId);
     if (!tournament) {
         throw new AppError("TOURNAMENT_NOT_FOUND");
     }
 
-    if (tournament.created_by !== userId) {
-        throw new AppError("NOT_TOURNAMENT_OWNER");
-    }
+    assertCan(await resolveRole(tournamentId, tournament.created_by, userId), capability);
 
     return tournament;
 }
@@ -310,7 +412,9 @@ export const tournamentService = {
     createTournament,
     fetchTournaments,
     fetchTournamentDetails,
+    getTournamentChangeKey,
     getMyTournaments,
+    getCollaboratingTournaments,
     getSavedTournaments,
     saveTournament,
     unsaveTournament,

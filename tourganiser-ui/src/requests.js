@@ -44,7 +44,12 @@ async function requestWithMeta(path, { method = 'GET', body, headers } = {}, ret
 		// resolves normally, so nothing here can retry a 4xx or a 5xx. The old
 		// condition matched 'reset' or 'network' in the message, which never
 		// matches Chrome's 'Failed to fetch', so it never retried at all.
-		if (retries > 0) {
+		//
+		// Reads only. "Never completed" includes a request the server received
+		// and acted on whose response was lost, and repeating a create, an
+		// add-division or a progression then does it twice. A read can be
+		// repeated safely.
+		if (method === 'GET' && retries > 0) {
 			await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY));
 			return requestWithMeta(path, { method, body, headers }, retries - 1);
 		}
@@ -98,6 +103,9 @@ export const getMyProfile = () => request('users/profile');
 export const getMyTournaments = () => request('users/profile/tournaments');
 
 export const getMySavedTournaments = () => request('users/profile/saved-tournaments');
+
+// The tournaments the caller collaborates on, each with the `role` they hold.
+export const getMyCollaboratingTournaments = () => request('users/profile/collaborating');
 
 export const logoutUser = () => request('users/logout', { method: 'POST' });
 
@@ -228,7 +236,9 @@ export function clearTournamentCache() {
 	}
 }
 
-export async function fetchTournamentData(tournamentId, sessionKey = 'anonymous') {
+// The one implementation behind both exports below. `unchanged` is true only
+// when the server confirmed the cached copy is current.
+async function loadTournament(tournamentId, sessionKey) {
 	const viewer = String(sessionKey);
 	const id = String(tournamentId);
 
@@ -240,12 +250,12 @@ export async function fetchTournamentData(tournamentId, sessionKey = 'anonymous'
 	});
 
 	if (notModified) {
-		if (cached) return cached.payload;
+		if (cached) return { unchanged: true, payload: cached.payload };
 
 		// Nothing here to validate, so the 304 answered a header this function
 		// did not send. There is no body to fall back on, so ask again
 		// unconditionally rather than returning nothing to the page.
-		return await request(`tournaments/${id}`);
+		return { unchanged: false, payload: await request(`tournaments/${id}`) };
 	}
 
 	const others = entries.filter((entry) => entry.id !== id);
@@ -257,7 +267,21 @@ export async function fetchTournamentData(tournamentId, sessionKey = 'anonymous'
 		etag && payload ? [{ id, etag, payload }, ...others].slice(0, MAX_CACHED_TOURNAMENTS) : others,
 	);
 
-	return payload;
+	return { unchanged: false, payload };
+}
+
+export async function fetchTournamentData(tournamentId, sessionKey = 'anonymous') {
+	return (await loadTournament(tournamentId, sessionKey)).payload;
+}
+
+// For a page that already shows the tournament and is checking for news: null
+// when nothing has changed, the new payload when something has. Unchanged must
+// be distinguishable, because the cached payload comes back freshly parsed —
+// handing it to the page would replace every object with an identical copy and
+// re-render it all for nothing.
+export async function refreshTournamentData(tournamentId, sessionKey = 'anonymous') {
+	const { unchanged, payload } = await loadTournament(tournamentId, sessionKey);
+	return unchanged ? null : payload;
 }
 
 export const createTournament = (tournamentData) =>
@@ -296,6 +320,25 @@ export const updateTournamentSchedule = (tournamentId, schedule) =>
 // IndexedDB, or null to clear it. See utils/scoresheetTemplates.js.
 export const updateTournamentScoresheetTemplate = (tournamentId, scoresheetTemplate) =>
 	request(`tournaments/${tournamentId}/scoresheet-template`, { method: 'PUT', body: { scoresheetTemplate } });
+
+// Collaborators and their roles. All organiser-only. Changes take effect at once —
+// there is no invite to accept. `identifier` is an email or a username.
+export const getTournamentEditors = (tournamentId) => request(`tournaments/${tournamentId}/editors`);
+
+// Suggestions for the add field: `[{ username, workedWith }]`, people the
+// organiser has worked with first. Usernames only — an email is never suggested
+// and has to be typed in full. Rate-limited server-side.
+export const searchEditorCandidates = (tournamentId, query) =>
+	request(`tournaments/${tournamentId}/editors/search?q=${encodeURIComponent(query)}`);
+
+export const addTournamentEditor = (tournamentId, identifier, role) =>
+	request(`tournaments/${tournamentId}/editors`, { method: 'POST', body: { identifier, role } });
+
+export const updateTournamentEditorRole = (tournamentId, userId, role) =>
+	request(`tournaments/${tournamentId}/editors/${userId}`, { method: 'PUT', body: { role } });
+
+export const removeTournamentEditor = (tournamentId, userId) =>
+	request(`tournaments/${tournamentId}/editors/${userId}`, { method: 'DELETE' });
 
 // Fixtures
 
@@ -337,6 +380,15 @@ export const updateDivisionTeams = (divisionId, { teams, num_groups, knockout_te
 // docs/api.md.
 export const updateDivisionColour = (divisionId, color) =>
 	request(`divisions/${divisionId}/colour`, { method: 'PUT', body: { color } });
+
+// The Settings page's per-division controls. `settings` holds either or both of
+// `rankingRules` (the method, its values and the ordered tiebreak deciders — see
+// utils/rankingRules.js) and `placementDepth` (1 for the final only, null for the
+// final and 3rd place, or an odd place from 5). The rules can change at any
+// time; the depth is refused with a 409 once the knockout stage has started,
+// because it adds and removes fixtures.
+export const updateDivisionSettings = (divisionId, settings) =>
+	request(`divisions/${divisionId}/settings`, { method: 'PUT', body: settings });
 
 // Removes the division outright. Cascades to its teams and its fixtures, and the
 // tournament's saved schedule is repaired — the removed division's entries go,

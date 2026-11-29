@@ -1,17 +1,22 @@
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import Icon from '../Icons';
 import TournamentPattern from '../TournamentPattern';
 import { useMessage } from '../../MessageContext';
-import { saveTournament, unsaveTournament } from '../../requests';
+import { AuthContext } from '../../AuthContext';
+import { getMySavedTournaments, saveTournament, unsaveTournament } from '../../requests';
 import { tournamentAccentStyle } from '../../utils/tournamentIdentity';
-import { TOURNAMENT_TABS, useTournamentTab } from './tournamentTabs';
+import { SETTINGS_TAB, TOURNAMENT_TABS, useTournamentTab } from './tournamentTabs';
 import '../../styles/tournament-view.css';
 
 // Subheader and navigation. Both render on mount, before any data arrives — only
 // the content area waits. See the handover, decision A1: one request feeds the
 // page, so loading is section-level but error isolation cannot be.
-export default function TournamentShell({ tournamentId, name, creator, children }) {
+//
+// `actions` is the tournament's own Start/End and results pack (TournamentActions
+// in OverviewTab.jsx), shown on every tab. It renders nothing for a viewer with
+// neither, and is absent while loading.
+export default function TournamentShell({ tournamentId, name, actions = null, creator, canOpenSettings, children }) {
 	const { activeTab, selectTab } = useTournamentTab();
 	const navigate = useNavigate();
 	const location = useLocation();
@@ -43,9 +48,11 @@ export default function TournamentShell({ tournamentId, name, creator, children 
 					{/* An organiser's own tournament is already on their profile as a
 					    created tournament — saving it too would double it up there. */}
 					{!creator && <FollowButton tournamentId={tournamentId} />}
+
+					{actions}
 				</div>
 
-				<TournamentNav activeTab={activeTab} onSelect={selectTab} />
+				<TournamentNav activeTab={activeTab} onSelect={selectTab} canOpenSettings={canOpenSettings} />
 			</div>
 
 			<div className="tv-content">{children}</div>
@@ -56,7 +63,10 @@ export default function TournamentShell({ tournamentId, name, creator, children 
 // One row, always. It scrolls sideways rather than wrapping to a second row,
 // because a wrapping tab bar changes the page's height as the window narrows and
 // pushes the content below it around.
-function TournamentNav({ activeTab, onSelect }) {
+function TournamentNav({ activeTab, onSelect, canOpenSettings = false }) {
+	// Only offered to a role with something to change there.
+	const tabs = canOpenSettings ? [...TOURNAMENT_TABS, SETTINGS_TAB] : TOURNAMENT_TABS;
+
 	const listRef = useRef(null);
 
 	// Keep the active tab visible when it is off-screen — on a narrow viewport the
@@ -102,7 +112,7 @@ function TournamentNav({ activeTab, onSelect }) {
 	return (
 		<nav className="tv-nav" aria-label="Tournament sections">
 			<div className="tv-nav-list" ref={listRef}>
-				{TOURNAMENT_TABS.map((tab) => (
+				{tabs.map((tab) => (
 					<button
 						key={tab.id}
 						type="button"
@@ -117,29 +127,57 @@ function TournamentNav({ activeTab, onSelect }) {
 	);
 }
 
-// Follow and unfollow both answer 501 for now, so the toast carries the server's
-// message and the button never changes state. That is the intended behaviour
-// until the feature exists — the path and the wiring are what is being validated.
+// Saves the tournament to the viewer's Profile. The starting state comes from the
+// same saved list Profile reads, refetched when the session changes, so a
+// tournament saved earlier shows as Saved and can be unsaved from here.
 //
-// The button always starts unfollowed: nothing reads saved_tournaments yet, so
-// the current state is genuinely unknown rather than known to be false.
+// Saving needs an account. A signed-out click goes to sign-in and comes back
+// here, rather than showing an error for something the reader could not know.
 function FollowButton({ tournamentId }) {
 	const { showMessage } = useMessage();
-	const [following, setFollowing] = useState(false);
+	const { isLoggedIn, sessionVersion } = useContext(AuthContext);
+	const navigate = useNavigate();
+	const location = useLocation();
+	const [saved, setSaved] = useState(false);
 	const [pending, setPending] = useState(false);
+
+	// Nothing to show while signed out, whatever was last fetched.
+	const following = isLoggedIn && saved;
+
+	useEffect(() => {
+		if (!isLoggedIn || !tournamentId) return;
+		let active = true;
+
+		// A failure leaves the button unsaved, which is what it showed before
+		// this was read at all; clicking it still works.
+		getMySavedTournaments()
+			.then(({ data }) => {
+				if (active) setSaved((data ?? []).some((tournament) => tournament.id === tournamentId));
+			})
+			.catch(() => {});
+
+		return () => {
+			active = false;
+		};
+	}, [isLoggedIn, sessionVersion, tournamentId]);
 
 	const handleClick = async () => {
 		if (!tournamentId) return;
+
+		if (!isLoggedIn) {
+			navigate('/login', { state: { from: location } });
+			return;
+		}
 
 		setPending(true);
 		try {
 			if (following) {
 				await unsaveTournament(tournamentId);
-				setFollowing(false);
+				setSaved(false);
 				showMessage('Tournament removed from your saved list.', 'success');
 			} else {
 				await saveTournament(tournamentId);
-				setFollowing(true);
+				setSaved(true);
 				showMessage('Tournament saved.', 'success');
 			}
 		} catch (error) {

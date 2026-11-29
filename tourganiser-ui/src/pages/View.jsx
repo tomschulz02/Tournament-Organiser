@@ -1,12 +1,12 @@
 import { useNavigate, useParams } from 'react-router-dom';
-import { Suspense, lazy, useContext, useEffect, useMemo, useState } from 'react';
-import { fetchTournamentData } from '../requests';
+import { Suspense, lazy, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { fetchTournamentData, refreshTournamentData } from '../requests';
 import { AuthContext } from '../AuthContext';
 import '../App.css';
 import TournamentShell from '../components/tournament/TournamentShell';
 import { useTournamentTab } from '../components/tournament/tournamentTabs';
 import SectionState from '../components/tournament/SectionState';
-import OverviewTab from '../components/tournament/OverviewTab';
+import OverviewTab, { TournamentActions } from '../components/tournament/OverviewTab';
 import FixturesTab from '../components/tournament/FixturesTab';
 import ScheduleTab from '../components/tournament/ScheduleTab';
 import StandingsTab from '../components/tournament/StandingsTab';
@@ -14,9 +14,10 @@ import TeamsTab from '../components/tournament/TeamsTab';
 import RoundCompleteBanner from '../components/tournament/RoundCompleteBanner';
 import LoadingScreen from '../components/LoadingScreen';
 import Icon from '../components/Icons';
+import IconTooltip from '../components/IconTooltip';
 import ScoreUpdateModal from '../components/ScoreUpdateModal';
 import NextRoundModal from '../components/NextRoundModal';
-import { flattenFixtures } from '../components/tournament/fixtureUtils';
+import { editableFixtureIds, flattenFixtures } from '../components/tournament/fixtureUtils';
 import { useMessage } from '../MessageContext';
 import { updateFixtureResult, updateTournamentSchedule } from '../requests';
 import { getScheduleForTournament, getCourtName } from '../utils/scheduleUtils';
@@ -32,6 +33,14 @@ const loadScoresheetPrefill = () => import('../utils/scoresheetPrefill');
 // through the browser removed that, so the chunk is much smaller than it was,
 // but the component is still worth deferring.
 const ScheduleMakerModal = lazy(() => import('../components/ScheduleMakerModal'));
+
+// Also split out: only a role that can manage setup ever opens Settings, and it
+// carries the scoresheet template list and its own section frame.
+const SettingsTab = lazy(() => import('../components/tournament/SettingsTab'));
+
+// How often an open Ongoing tournament checks for new results. See the live
+// updates effect in ViewPage.
+const LIVE_POLL_MS = 20000;
 
 export default function ViewPage() {
 	const { id } = useParams();
@@ -50,19 +59,35 @@ export default function ViewPage() {
 	// Retry bumps this, which changes the request key and re-runs the effect.
 	const [attempt, setAttempt] = useState(0);
 
-	// data.creator is resolved server-side from the session cookie, so logging
-	// in or out has to refetch for the organiser controls to be right. The
+	// data.can is resolved server-side from the session cookie, so logging in or
+	// out has to refetch for the management controls to be right. The
 	// version only moves on a real session change — keying on isLoggedIn would
 	// fetch twice on every load, since it is false until the mount check
 	// resolves. See AuthProvider.
 	const { sessionVersion } = useContext(AuthContext);
 	const requestKey = `${id}:${attempt}:${sessionVersion}`;
 
-	// The result is tagged with the request it answered. Loading is then derived
-	// rather than stored, which keeps every setState out of the effect body and
-	// means switching tournaments shows the skeleton immediately instead of the
-	// previous tournament's data.
-	const [result, setResult] = useState({ key: null, data: null, error: null });
+	// The result is tagged with the request it answered, and with the tournament
+	// and session it belongs to. Loading is then derived rather than stored, which
+	// keeps every setState out of the effect body.
+	const [result, setResult] = useState({ key: null, id: null, session: null, data: null, error: null });
+
+	// Whether the data held is this tournament's, fetched for this session. A
+	// refetch of the same tournament — after a save, or a retry — keeps showing it
+	// until the new answer lands. Blanking it unmounted the tabs, which reset the
+	// Fixtures filters and the scroll position after every score saved.
+	//
+	// A different tournament or a different session is not held: the first would
+	// show the wrong tournament, the second the wrong viewer's controls.
+	const holding = Boolean(result.data) && result.id === id && result.session === sessionVersion;
+
+	// Read by the request below when it fails, to choose between keeping the page
+	// and showing the error state. A ref, because the effect must not re-run when
+	// it changes — that would refetch as soon as the first answer arrived.
+	const holdingRef = useRef(holding);
+	useEffect(() => {
+		holdingRef.current = holding;
+	});
 
 	// One request feeds the whole page — see the handover, decision A1. It is not
 	// split per section, so a failure is one error in the content area rather than
@@ -77,29 +102,43 @@ export default function ViewPage() {
 				// cached copy must never outlive the session it was fetched for.
 				const response = await fetchTournamentData(id, sessionVersion);
 
-				if (active) setResult({ key: requestKey, data: response.data, error: null });
+				if (active) setResult({ key: requestKey, id, session: sessionVersion, data: response.data, error: null });
 			} catch (apiError) {
-				// Display-ready by contract, including "Tournament not found".
-				if (active) setResult({ key: requestKey, data: null, error: apiError.message });
+				if (!active) return;
+
+				// A refetch that fails keeps the page it was refreshing and says
+				// so; only a page with nothing to show falls back to the error
+				// state. Display-ready by contract, including "Tournament not found".
+				if (holdingRef.current) {
+					setResult((previous) => ({ ...previous, key: requestKey }));
+					showMessage(apiError.message, 'error');
+				} else {
+					setResult({ key: requestKey, id, session: sessionVersion, data: null, error: apiError.message });
+				}
 			}
 		};
 
 		load();
 
-		// A slower first request must not overwrite a newer one's result.
+		// A slower request must not overwrite a newer one's result.
 		return () => {
 			active = false;
 		};
 		// sessionVersion is already inside requestKey, so listing it adds no
 		// extra runs — it is here because the effect now reads it directly.
-	}, [id, requestKey, sessionVersion]);
+	}, [id, requestKey, sessionVersion, showMessage]);
 
-	const loading = result.key !== requestKey;
+	// The skeleton is for having nothing to show, not for every request.
+	const loading = result.key !== requestKey && !holding;
+
+	// What the page renders: nothing while loading, so a previous tournament's or
+	// session's data never shows under the skeleton.
+	const data = loading ? null : result.data;
 
 	// Null while loading, which is what draws the skeleton. A failed load falls
 	// back to a generic title rather than leaving the skeleton shimmering over an
 	// error that is never going to resolve into a name.
-	const title = result.data?.tournament?.name ?? (loading ? null : 'Tournament');
+	const title = data?.tournament?.name ?? (loading ? null : 'Tournament');
 
 	// An Overview card sets both at once: which section to show, and which
 	// division that section should be showing.
@@ -123,7 +162,7 @@ export default function ViewPage() {
 	const [scoringFixtureId, setScoringFixtureId] = useState(null);
 
 	const scoringFixture = scoringFixtureId
-		? flattenFixtures(result.data?.divisions ?? []).find((fixture) => fixture.id === scoringFixtureId)
+		? flattenFixtures(data?.divisions ?? []).find((fixture) => fixture.id === scoringFixtureId)
 		: null;
 
 	// Both of the modal's buttons are the same call; only the intent differs.
@@ -202,27 +241,45 @@ export default function ViewPage() {
 	// tournamentViewFormatter.js — so a pool game freezes the moment the
 	// quarterfinals start, while the round it belongs to is still ongoing it
 	// stays editable.
+	//
+	// A role limited to the current round is offered it on that round's fixtures
+	// only. The server enforces this — see updateResult in fixtures.service.js —
+	// and every `can` below only decides what is offered.
+	const can = data?.can ?? {};
+	const currentRoundFixtureIds =
+		can.enterCurrentRoundResults && !can.enterAnyRoundResults ? editableFixtureIds(data.divisions ?? []) : null;
+
+	//
+	// A predicate of its own because the Overview offers the same action from its
+	// queue and court cards, and must offer it on exactly the same fixtures.
+	const canScoreFixture = (fixture) => {
+		if (!can.enterCurrentRoundResults) return false;
+		if (!can.enterAnyRoundResults && !currentRoundFixtureIds?.has(fixture.id)) return false;
+		if (!fixture.team_1_id || !fixture.team_2_id) return false;
+		if ((data?.tournament?.status ?? 'Not Started') === 'Not Started') return false;
+		return !fixture.locked;
+	};
+
 	const renderScoreAction = (fixture) => {
-		if (!fixture.team_1_id || !fixture.team_2_id) return null;
-		if ((result.data?.tournament?.status ?? 'Not Started') === 'Not Started') return null;
-		if (fixture.locked) return null;
+		if (!canScoreFixture(fixture)) return null;
 
 		// An icon on the row, where the word would be the widest thing in its
-		// column. aria-label rather than title alone, so the control is named for a
-		// screen reader as well as for a pointer; the label below is the same text
-		// shown when the row has the width for it.
+		// column. aria-label names the control for a screen reader; IconTooltip
+		// shows the same words on hover and keyboard focus. The label below is the
+		// same text shown when the row has the width for it (phones).
 		const label = fixture.result?.length > 0 ? 'Edit Score' : 'Enter Score';
 
 		return (
-			<button
-				type="button"
-				className="tv-row-action"
-				title={label}
-				aria-label={label}
-				onClick={() => setScoringFixtureId(fixture.id)}>
-				<Icon name="edit" size={20} />
-				<span className="tv-row-action-label">{label}</span>
-			</button>
+			<IconTooltip label={label}>
+				<button
+					type="button"
+					className="tv-row-action"
+					aria-label={label}
+					onClick={() => setScoringFixtureId(fixture.id)}>
+					<Icon name="edit" size={20} />
+					<span className="tv-row-action-label">{label}</span>
+				</button>
+			</IconTooltip>
 		);
 	};
 
@@ -230,7 +287,7 @@ export default function ViewPage() {
 	// every click, so the fixture and toolbar buttons can show the
 	// device-bound-miss state up front instead of erroring on click — see
 	// docs/handover-scoresheets.md, Step 7's Don't.
-	const scoresheetTemplateKey = result.data?.tournament?.scoresheet_template ?? null;
+	const scoresheetTemplateKey = data?.tournament?.scoresheet_template ?? null;
 	const [resolvedScoresheetTemplate, setResolvedScoresheetTemplate] = useState(null);
 	// Neither the single-fixture download nor "print all" showed any wait
 	// before — the pdf-lib overlay work is fast for one fixture but "print
@@ -254,9 +311,10 @@ export default function ViewPage() {
 	}, [scoresheetTemplateKey]);
 
 	// Day, start time and court name per fixture, resolved once from the same
-	// schedule ScheduleTab already reads — not re-derived per fixture.
-	const scoresheetScheduleIndex = useMemo(() => {
-		const schedule = getScheduleForTournament(result.data?.tournament ?? {});
+	// schedule ScheduleTab already reads — not re-derived per fixture. Read by
+	// the scoresheets and by the score dialog's header.
+	const scheduleIndex = useMemo(() => {
+		const schedule = getScheduleForTournament(data?.tournament ?? {});
 		const index = new Map();
 
 		schedule.entries.forEach((entry) => {
@@ -270,7 +328,7 @@ export default function ViewPage() {
 		});
 
 		return index;
-	}, [result.data?.tournament]);
+	}, [data?.tournament]);
 
 	const openGeneratedPdf = (bytes) => {
 		const blob = new Blob([bytes], { type: 'application/pdf' });
@@ -290,9 +348,9 @@ export default function ViewPage() {
 			const { buildFieldValues, generateScoresheet } = await loadScoresheetPrefill();
 			const fieldValues = buildFieldValues(
 				fixture,
-				result.data.tournament,
+				data.tournament,
 				fixture.division_name || null,
-				scoresheetScheduleIndex.get(fixture.id),
+				scheduleIndex.get(fixture.id),
 			);
 			openGeneratedPdf(await generateScoresheet(resolvedScoresheetTemplate, fieldValues));
 		} catch {
@@ -306,37 +364,48 @@ export default function ViewPage() {
 	// ways as the toolbar's "Print all": selected at all, and resolvable on
 	// this device. Absent rather than shown-and-erroring for anything else.
 	const renderScoresheetAction = (fixture) => {
+		// A scorer enters results and nothing more.
+		if (!can.printScoresheets) return null;
 		if (!scoresheetTemplateKey) return null;
 
+		// The tooltip names the reason when it is disabled. The native title stays
+		// for that case only: a disabled button gets no pointer events of its own,
+		// so the title is the fallback that still shows on hover.
+		const unavailable = 'Scoresheet template not available on this device';
+
 		return (
-			<button
-				type="button"
-				className="tv-row-action"
-				title={resolvedScoresheetTemplate ? 'Download scoresheet' : 'Scoresheet template not available on this device'}
-				aria-label="Download scoresheet"
-				disabled={!resolvedScoresheetTemplate}
-				onClick={() => handleDownloadScoresheet(fixture)}>
-				<Icon name="download" size={20} />
-				<span className="tv-row-action-label">Scoresheet</span>
-			</button>
+			<IconTooltip label={resolvedScoresheetTemplate ? 'Download scoresheet' : unavailable}>
+				<button
+					type="button"
+					className="tv-row-action"
+					title={resolvedScoresheetTemplate ? undefined : unavailable}
+					aria-label="Download scoresheet"
+					disabled={!resolvedScoresheetTemplate}
+					onClick={() => handleDownloadScoresheet(fixture)}>
+					<Icon name="download" size={20} />
+					<span className="tv-row-action-label">Scoresheet</span>
+				</button>
+			</IconTooltip>
 		);
 	};
 
-	const handlePrintAllScoresheets = async () => {
+	// Every fixture in the tournament, or the ones given — the Overview prints
+	// just the next slot's.
+	const handlePrintScoresheets = async (only = null) => {
 		if (!resolvedScoresheetTemplate) return;
 
 		setGeneratingScoresheet(true);
 		try {
 			const { buildFieldValues, generateScoresheet, mergeScoresheets } = await loadScoresheetPrefill();
-			const fixtures = flattenFixtures(result.data?.divisions ?? []);
+			const fixtures = only ?? flattenFixtures(data?.divisions ?? []);
 			const pdfBytesList = [];
 
 			for (const fixture of fixtures) {
 				const fieldValues = buildFieldValues(
 					fixture,
-					result.data.tournament,
+					data.tournament,
 					fixture.division_name || null,
-					scoresheetScheduleIndex.get(fixture.id),
+					scheduleIndex.get(fixture.id),
 				);
 				// Sequential: each fixture's PDF is generated from the same shared
 				// template document, and there is nothing to gain from racing them.
@@ -385,6 +454,61 @@ export default function ViewPage() {
 	// the modal opens on whatever schedule exists, empty or not.
 	const [scheduleOpen, setScheduleOpen] = useState(false);
 
+	// Live updates. While an Ongoing tournament is on screen, ask every
+	// LIVE_POLL_MS whether anything changed — results entered on other courts,
+	// by editors or the organiser — and swap the new data in without the
+	// skeleton, so filters and scroll stay put. "Unchanged" is a 304 answered
+	// from one light query (see the early check in tournaments.controller.js), and
+	// leaves the page alone entirely.
+	//
+	// Paused while any dialog is open: a refresh mid-entry would hand the score
+	// dialog a new fixture and reset what is being typed. Paused on Settings,
+	// whose forms hold their own drafts. A hidden tab asks nothing, and asks
+	// once on its return.
+	const livePolling =
+		data?.tournament?.status === 'Ongoing' &&
+		!scoringFixtureId &&
+		!progressingDivisionId &&
+		!scheduleOpen &&
+		activeTab !== 'settings';
+
+	useEffect(() => {
+		if (!livePolling) return;
+		let active = true;
+
+		const poll = async () => {
+			if (document.visibilityState !== 'visible') return;
+
+			try {
+				const payload = await refreshTournamentData(id, sessionVersion);
+				// Only onto the same tournament and session it was asked for.
+				if (active && payload) {
+					setResult((previous) =>
+						previous.id === id && previous.session === sessionVersion ? { ...previous, data: payload.data } : previous,
+					);
+				}
+			} catch {
+				// Silent: the page still shows what it had, and the next poll
+				// tries again. A reader did not ask for this request.
+			}
+		};
+
+		const timer = setInterval(poll, LIVE_POLL_MS);
+		const onVisibilityChange = () => {
+			if (document.visibilityState === 'visible') poll();
+		};
+		document.addEventListener('visibilitychange', onVisibilityChange);
+
+		return () => {
+			// Also drops a poll still in flight, so an answer asked before a
+			// save cannot land after the reload that save triggered.
+			active = false;
+			clearInterval(timer);
+			document.removeEventListener('visibilitychange', onVisibilityChange);
+		};
+		// requestKey restarts the timer whenever the page itself reloads.
+	}, [livePolling, id, sessionVersion, requestKey]);
+
 	// The server validates the whole schedule before writing it and names the rule
 	// it broke, so a rejection is shown as it arrives rather than reworded here.
 	// The returned shape is what ScheduleMakerModal reads to decide whether to
@@ -413,12 +537,13 @@ export default function ViewPage() {
 
 			{/* Mounted only while open, so the fixture set is not rebuilt on every
 			    render of the page behind it. */}
-			{/* Organiser only, and only while a fixture is chosen. Guarded on
-			    creator as well as on the id, so a session that ends while the
-			    modal is open cannot leave a write control on screen. */}
-			{scoringFixture && result.data?.creator && (
+			{/* Only while a fixture is chosen. Guarded on the capability as well as
+			    on the id, so a session that ends while the modal is open cannot
+			    leave a write control on screen. */}
+			{scoringFixture && can.enterCurrentRoundResults && (
 				<ScoreUpdateModal
 					fixture={scoringFixture}
+					slot={scheduleIndex.get(scoringFixture.id)}
 					onClose={() => setScoringFixtureId(null)}
 					onSave={handleSaveScore}
 					onEndMatch={handleEndMatch}
@@ -427,7 +552,7 @@ export default function ViewPage() {
 				/>
 			)}
 
-			{progressingDivisionId && result.data?.creator && (
+			{progressingDivisionId && can.progressRounds && (
 				<NextRoundModal
 					divisionId={progressingDivisionId}
 					onConfirmed={handleRoundProgressed}
@@ -435,13 +560,13 @@ export default function ViewPage() {
 				/>
 			)}
 
-			{scheduleOpen && result.data?.creator && (
+			{scheduleOpen && can.editSchedule && (
 				<Suspense fallback={<LoadingScreen />}>
 					<ScheduleMakerModal
 						isOpen
-						tournament={result.data.tournament}
-						divisions={result.data.divisions}
-						tournamentName={result.data.tournament?.name}
+						tournament={data.tournament}
+						divisions={data.divisions}
+						tournamentName={data.tournament?.name}
 						canEdit
 						onClose={() => setScheduleOpen(false)}
 						onSave={handleSaveSchedule}
@@ -449,9 +574,24 @@ export default function ViewPage() {
 				</Suspense>
 			)}
 
-			<TournamentShell tournamentId={id} name={title} creator={result.data?.creator}>
+			<TournamentShell
+				tournamentId={id}
+				name={title}
+				actions={
+					data && (
+						<TournamentActions
+							tournament={data.tournament}
+							dashboard={data.dashboard}
+							canManageSetup={can.manageSetup}
+							canExportResults={Boolean(can.enterCurrentRoundResults)}
+							onChanged={reload}
+						/>
+					)
+				}
+				creator={data?.creator}
+				canOpenSettings={can.manageSetup}>
 				{loading && <SectionState variant="loading" />}
-				{!loading && result.error && (
+				{!loading && !data && result.error && (
 					<SectionState
 						variant="error"
 						title="This tournament could not be loaded"
@@ -459,20 +599,26 @@ export default function ViewPage() {
 						onRetry={reload}
 					/>
 				)}
-				{!loading && !result.error && result.data && (
+				{!loading && data && (
 					<TabPanel
 						tab={activeTab}
-						data={result.data}
+						data={data}
 						selectedDivisionId={selectedDivisionId}
 						onOpenDivision={handleOpenDivision}
 						onSelectDivision={setSelectedDivisionId}
 						onOpenSchedule={() => setScheduleOpen(true)}
 						onReload={reload}
 						onDeleted={handleDeleted}
-						renderFixtureAction={renderFixtureAction}
+						// Only for someone who can act on a fixture at all. Everyone
+						// else's rows carry no action slot.
+						renderFixtureAction={can.enterCurrentRoundResults ? renderFixtureAction : undefined}
 						onProgressRound={setProgressingDivisionId}
-						onSelectTab={selectTab}
-						onPrintAllScoresheets={handlePrintAllScoresheets}
+						// Wrapped: the toolbar button would otherwise pass its click
+						// event in as the fixture list.
+						onPrintAllScoresheets={() => handlePrintScoresheets()}
+						onPrintScoresheets={handlePrintScoresheets}
+						canScoreFixture={canScoreFixture}
+						onScoreFixture={setScoringFixtureId}
 						scoresheetTemplateSelected={Boolean(scoresheetTemplateKey)}
 						scoresheetTemplateReady={Boolean(resolvedScoresheetTemplate)}
 					/>
@@ -493,20 +639,48 @@ function TabPanel({
 	onDeleted,
 	renderFixtureAction,
 	onProgressRound,
-	onSelectTab,
 	onPrintAllScoresheets,
+	onPrintScoresheets,
+	canScoreFixture,
+	onScoreFixture,
 	scoresheetTemplateSelected,
 	scoresheetTemplateReady,
 }) {
-	if (tab === 'overview') {
+	const can = data.can ?? {};
+
+	// The tab is only offered to a role with something to change there, and a link
+	// to it followed by anyone else lands on Overview rather than an empty page —
+	// the server's check on every endpoint below it is the real gate.
+	if (tab === 'settings' && can.manageSetup) {
+		return (
+			<Suspense fallback={<LoadingScreen />}>
+				<SettingsTab
+					tournament={data.tournament}
+					divisions={data.divisions ?? []}
+					can={can}
+					onChanged={onReload}
+					onDeleted={onDeleted}
+				/>
+			</Suspense>
+		);
+	}
+
+	if (tab === 'overview' || tab === 'settings') {
 		return (
 			<OverviewTab
 				tournament={data.tournament}
 				dashboard={data.dashboard}
+				divisions={data.divisions ?? []}
+				can={can}
 				onOpenDivision={onOpenDivision}
-				creator={data.creator}
 				onChanged={onReload}
-				onDeleted={onDeleted}
+				canScoreFixture={canScoreFixture}
+				onScoreFixture={onScoreFixture}
+				onProgressRound={onProgressRound}
+				onOpenSchedule={onOpenSchedule}
+				onPrintScoresheets={onPrintScoresheets}
+				scoresheetTemplateSelected={scoresheetTemplateSelected}
+				scoresheetTemplateReady={scoresheetTemplateReady}
 			/>
 		);
 	}
@@ -529,26 +703,30 @@ function TabPanel({
 			<>
 				<RoundCompleteBanner
 					divisions={data.divisions ?? []}
-					creator={data.creator}
-					onGoToStandings={() => onSelectTab('standings')}
+					canProgressRounds={can.progressRounds}
+					onGoToStandings={(divisionId) => onOpenDivision(divisionId, 'standings')}
 				/>
 				{hasScheduledFixture ? (
 					<ScheduleTab
 						tournament={data.tournament}
 						divisions={data.divisions ?? []}
-						creator={data.creator}
+						canEditSchedule={can.editSchedule}
+						canPrintScoresheets={can.printScoresheets}
 						onEditSchedule={onOpenSchedule}
 						renderFixtureAction={renderFixtureAction}
 						onPrintAllScoresheets={onPrintAllScoresheets}
 						scoresheetTemplateSelected={scoresheetTemplateSelected}
 						scoresheetTemplateReady={scoresheetTemplateReady}
+						canExportResults={Boolean(can.enterCurrentRoundResults)}
 					/>
 				) : (
 					<FixturesTab
 						divisions={data.divisions ?? []}
-						creator={data.creator}
+						canEditSchedule={can.editSchedule}
 						onCreateSchedule={onOpenSchedule}
 						renderFixtureAction={renderFixtureAction}
+						tournamentId={data.tournament?.id}
+						canExportResults={Boolean(can.enterCurrentRoundResults)}
 					/>
 				)}
 			</>
@@ -561,8 +739,10 @@ function TabPanel({
 				divisions={data.divisions ?? []}
 				selectedDivisionId={selectedDivisionId}
 				onSelectDivision={onSelectDivision}
-				creator={data.creator}
+				canProgressRounds={can.progressRounds}
 				onProgressRound={onProgressRound}
+				tournamentId={data.tournament?.id}
+				canExportResults={Boolean(can.enterCurrentRoundResults)}
 			/>
 		);
 	}
@@ -572,7 +752,7 @@ function TabPanel({
 			divisions={data.divisions ?? []}
 			selectedDivisionId={selectedDivisionId}
 			onSelectDivision={onSelectDivision}
-			creator={data.creator}
+			canManageSetup={can.manageSetup}
 			// Reseeding is gated on Not Started, and the tab offers the handle
 			// only where the server would accept the request.
 			status={data.tournament?.status}

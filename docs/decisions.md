@@ -482,6 +482,96 @@ Tournaments are publicly browsable, so their existence is already public.
 The JWT carries an `admin` claim and nothing reads it. Whether an admin bypasses the
 ownership check is undecided. Until it is, `admin` grants nothing.
 
+### Extension: result entry resolves a role
+
+Decided 2026-09-24, release 1.1.
+
+`PUT /api/fixtures/:fixtureId/result` is the one endpoint where more than the organiser may
+write. `resolveResultRole` in `fixtures.service.js` returns `OWNER` for
+`tournaments.created_by`, `EDITOR` for a `tournament_editors` member and `NONE` otherwise.
+An editor is further held to the division's current round, checked inside the write's
+transaction once the division row is locked. Every other endpoint keeps its own
+owner-only check; the resolver is deliberately not shared with them, so widening one
+endpoint cannot widen another.
+
+Superseded on 2026-11-04 by the entry below. The current-round rule here also changed that
+day, from the highest round with bound fixtures to `state.currentRound`.
+
+### Extension: collaborator roles replace the owner checks
+
+Decided 2026-11-04.
+
+A tournament has an organiser (`tournaments.created_by`) and collaborators
+(`tournament_editors`), each holding one of three fixed roles. There are no per-person
+permissions. `api/src/utils/tournamentPermissions.js` is the one source of truth.
+
+| Capability | Scorer | Match Manager | Co-organiser | Organiser |
+|---|---|---|---|---|
+| `enterCurrentRoundResults` | ✓ | ✓ | ✓ | ✓ |
+| `enterAnyRoundResults` (any unlocked round) | | ✓ | ✓ | ✓ |
+| `progressRounds` | | ✓ | ✓ | ✓ |
+| `editSchedule` | | ✓ | ✓ | ✓ |
+| `printScoresheets` | | ✓ | ✓ | ✓ |
+| `manageSetup` | | | ✓ | ✓ |
+| `manageCollaborators` | | | | ✓ |
+| `deleteTournament` | | | | ✓ |
+
+Which capability each endpoint needs is in `docs/api.md`, and
+`api/test/unit/services/rolePermissions.test.js` tests every endpoint against every role.
+
+Reason for sharing the check, which reverses the entry above:
+Keeping the resolver separate protected one endpoint from another only while there was a
+single role beyond the owner. With three, a separate check per endpoint would mean the rules
+were spread across every service. The protection that separation gave now comes from the
+per-endpoint test table, whose rows are written out by hand rather than derived from the map,
+so widening an endpoint has to be done on purpose in both.
+
+What follows from the model:
+
+- Match Manager is whoever runs the day: correcting a score, moving a match, advancing rounds.
+  Advancing is one way, because it locks the round for everyone, the organiser included.
+- A stranger is refused with `NOT_TOURNAMENT_OWNER` and a collaborator with
+  `ROLE_NOT_PERMITTED`, so a refusal can be explained by the role that caused it.
+- The organiser is never stored, and cannot be granted or passed on.
+- `printScoresheets` only decides what the client offers. Scoresheets are generated in the
+  browser, so the server has nothing to refuse.
+- The word users see is "collaborator". The `tournament_editors` table, `/editors` routes,
+  `EDITOR_*` codes and code names keep their names: renaming them would change a table, routes
+  and many tests for no visible benefit.
+
+## Editor Suggestions Search Usernames, Never Emails
+
+Decided 2026-09-24.
+
+The add-editor field suggests users as the organiser types. A user search makes the
+username list discoverable where nothing else in the application does, and anyone can
+become an organiser, so it is narrowed deliberately: usernames only, prefix match from
+three characters, five results, organiser-only, and rate-limited per user. Emails are
+never matched — an address is accepted only typed in full, as sign-in treats it, so the
+feature cannot be used to discover who is registered. People the organiser has already
+worked with are offered first and from the first keystroke, because they reveal nothing
+new.
+
+## Placement Matches Are Groups In The Existing Rounds
+
+Decided 2026-09-24, release 1.1.
+
+Placement matches below 4th are generated as extra groups inside the existing knockout
+rounds, the way the 3rd-place playoff already sits inside Finals, rather than as a
+parallel bracket or a second progression mechanism. Progression, fixture binding, the
+bracket's `sources` and the final standings all work unchanged on groups of indices,
+so the only new rule is where the groups go and how indices shift — see
+`docs/tournament-rules.md`, "Placement matches".
+
+Their fixtures are named `"<round> · <label>"` so the round holding one is readable from
+the name alone. The schedule validator and the client's schedule generator both map a
+fixture to its round without the division's state, and a name that carries the answer
+keeps them working without it.
+
+Changing the depth redraws only the knockout rounds and reconciles their fixtures by
+round name, so existing knockout fixtures keep their ids and their schedule slots. It is
+refused once the knockout stage starts.
+
 ## One Fixture Status Vocabulary, Derived By The Server
 
 Decided 2026-08-08.
@@ -687,5 +777,313 @@ line in the generator and gives the organiser a granularity they can read the da
 independent of what is on it.
 
 Given up: an organiser who liked the grid snapping to whatever was last generated now sets
-it themselves. The printed grid is deliberately not given continuous positioning — see
-`docs/schedule.md` — so a fine-grained schedule reads differently on screen and on paper.
+it themselves. The printed grid was deliberately not given continuous positioning at the time;
+that was reversed on 2026-11-04, below.
+
+## The Printed Grid Draws Time To Scale
+
+Decided 2026-11-04. Reverses the printed half of the decision above.
+
+The printed grid wrote each match into the one cell of the row it started in, on the reasoning
+that paper can't draw a block at an arbitrary offset and keep the row legible. It can: a
+positioned block measured in millimetres prints exactly where it is drawn. Keeping whole rows
+cost more than it saved. A match crossing a grid line printed in its first row and the next row
+looked free, so a printed schedule could show a busy court as empty, and the grid only read
+correctly when it was set to the match length, which is the coupling the decision above removed.
+It also repeated a break's title in every cell it touched.
+
+The board and the page now agree: an entry is drawn at its own start for its own length, and
+grid lines are a reading aid on both.
+
+Row indices stay the unit of a page break, so saved layouts keep their meaning and the page-break
+editor still works in rows. Scale is calculated per day rather than stored, so nothing was added
+to the `print` key.
+
+Given up: rows no longer grow to fit their content, so a very short match or a very long day on
+one page says less. Long round names are shortened on a block, and the printed list still gives
+them in full. Sizes are in millimetres, so a block keeps its height on screen rather than filling
+the window.
+
+## The Schedule Maker Works Like A Calendar
+
+Decided 2026-11-04.
+
+The maker was built around slots, and organisers had to learn its panels before they could place
+a match. It now behaves like a calendar: grid lines are a reading aid, a match occupies exactly
+the time it takes, and each option lives in one place.
+
+- **Two matches may not overlap on one court.** A court hosts one match at a time, so the server
+  rule stays and no side-by-side layout exists.
+- **The board's scale is fixed at 1.6px a minute** (`PX_PER_MINUTE`). A 50-minute match is 80px on
+  any grid, which is what lets changing the grid move nothing.
+- **Placement snaps to 5 minutes, and to a neighbouring entry within 7.**
+- **Grid line choices are 15, 30 and 60 minutes.** A saved value outside these, such as 50, stays
+  selectable until it is changed, so an older schedule opens as it was saved.
+- **A team's gap under 15 minutes warns and never refuses.** It is unrelated to the generator's
+  minimum rest. The client refuses only what the server would refuse on save.
+- **Match length is a default for new placements, stored in `settings.generator`.** Nothing new
+  was added to the JSONB. Editing a length moves nothing on the board, so this doesn't repeat the
+  coupling rejected above.
+- **Four rules stay in view on Auto-schedule:** minimum rest, a break before knockout rounds,
+  bending rules to fit every fixture, and assigning officials. The other six sit under More rules.
+- **The names changed.** Generate is Auto-schedule, Slot Length is Grid lines every, and Grid and
+  List are Board and List. Inspector, entry and slot are gone from the interface.
+- **A saved print layout always fits its sheet.** The scale shrinks and text drops a tier, which
+  only affects layouts an organiser chose. Default page breaks use a minimum scale instead.
+- **Undo is one stack of schedule snapshots, capped at 50, with no redo.** It is cleared on save
+  and on discard and isn't stored. A run of edits to one Set up field counts as one step, because
+  those fields write as they are typed in.
+
+Given up: HTML5 drag-and-drop stays for moving matches and placing them from the list, so a phone
+still places by tapping. Create and resize use pointer events, so they work by touch.
+
+## One Overview For Every Role
+
+Decided 2026-11-08.
+
+Spectators, scorers, match managers, co-organisers and organisers all open the same tabs. There
+are no role-specific tabs or dashboards. The viewer's role changes only the order and prominence
+of the Overview's sections: a spectator gets a feel for the whole tournament (who is on court,
+what is next, how far each division has got), while organiser roles get a queue of what needs
+doing first.
+
+- **The role is read from `data.can`.** `viewerRole(can)` in `collaboratorRoles.js` returns the
+  highest flag present. It orders sections only. Every action is still offered by its own flag
+  and refused by the server, so a wrong guess shows things in the wrong order and never grants
+  anything.
+- **Section order is one table** (`ROLE_SECTIONS` in `OverviewTab.jsx`), so adding a section or
+  changing a role's order is a one-line change.
+- **Time-based sections read one clock** (`useScheduleClock`), the device's, against the
+  schedule's own dates. With no schedule, or when no scheduled day is today, they fall back to
+  live fixtures by match number or hide.
+- **Settings stays the one exception**, as before: it appears only for `manageSetup`, and each
+  section inside it keeps its own capability.
+
+Given up: a role cannot rearrange its own Overview. Not wanted yet, and every arrangement would
+need checking at phone width.
+
+## Ranking Rules Live In Division State
+
+Decided 2026-11-08, built 2026-11-13.
+
+An organiser has full control of how a table is ranked: a method (match points with a number
+for each of the four ways a match ends, or wins by matches or sets) and an ordered list of
+tiebreak deciders, with seeding always last. The 3rd-place playoff became optional.
+
+- **The rules are `state.rankingRules`, not a column.** The shape is a method plus an ordered
+  list, which a column would hold as JSON anyway, and `divisions.state` already carries one
+  setting (`color`) with the same "absent means default" rule. No schema change was needed.
+- **Absent means derived.** A division with no `rankingRules` key takes its rules from
+  `ranking_basis` by a fixed mapping, so no production row was migrated and every existing
+  table ranks as it did. `rankingRulesOf(division)` is the one place that fallback lives.
+- **Once saved, state wins.** `ranking_basis` is not read for that division again and nothing
+  writes the column. Dropping it is a separate, later schema change.
+- **Head-to-head works anywhere in the list.** It applies to the teams still level on
+  everything above it. A loop of three or more skips it for that group and carries on with the
+  deciders below it, then seeding. With the default order that is the old rule exactly.
+- **Final only is `placement_depth = 1`.** The column is an unconstrained integer and null
+  keeps meaning "final and 3rd place", so no existing row changed. The 3rd-place playoff is
+  now found by content, the Finals round's own match that is not the final `[0, 1]`, because
+  a Finals round without it would otherwise have its final labelled as the playoff. A
+  two-team knockout cannot be final only: it has no semifinal losers to leave unplayed.
+- **Settings in state are carried across a regenerated state** by `carryStateSettings`. This
+  also fixed a chosen colour being lost on a seed reorder or a rebuild.
+
+Given up: a preview of how a table would reorder, and a "Draw" points row. Volleyball has no
+draws.
+
+## The Pool Draw Is A Setting In Division State
+
+Decided 2026-11-08, built 2026-11-13.
+
+A Classic division chooses how seeds are placed into pools: Snake (the default and the only
+behaviour before this), Straight, or Seeded pots. The rules are in
+`docs/tournament-rules.md`, "Pool Draw".
+
+- **Three draws and no manual one.** An organiser who wants a particular pool reorders the
+  seeds. Dragging teams between pools would need its own storage and its own validation of
+  pool sizes, for something seed order already does.
+- **Every draw reproduces the snake's pool sizes.** Fixture counts, `validateStructure` and
+  the qualifier maths all assume them. `drawPools` takes the sizes from `populateGroups`
+  rather than deriving them again.
+- **`populateGroups` is untouched.** It also pairs the knockout, byes and placement matches.
+  Only the Pool Play call in `createClassicState` goes through `drawPools`.
+- **State, not columns.** `state.poolDraw` follows `color` and `rankingRules`: absent means
+  the default, so no migration ran and no existing row changed. The pools the draw produces
+  already live in `state.rounds[0].groups`; a column would put the setting in a different
+  place from its result.
+- **Written by generation, not by a patch.** The draw cannot change without the pools
+  changing, so there is no `jsonb_set` for it and it is not in `carryStateSettings`' list.
+  `createClassicState` writes it; reorder and rebuild read it back from the old state.
+- **Randomness is fixed by a stored seed.** A pots draw that reshuffled on every reorder or
+  rebuild would be unusable and would look like a bug in a public result. The seed drives a
+  small seeded generator (mulberry32), so the same seed and the same shape give the same
+  choices. Only Redraw makes a new seed.
+- **Changing the draw is a regeneration.** It deletes and recreates fixtures like a seed
+  reorder, behind the same two gates: Not Started, and no results.
+
+- **The client mirrors Snake and Straight, and reads Pots back.** `poolMembership` in
+  `divisionPreview.js` takes the draw. It cannot make a pots draw, but it does not need to
+  for a division that exists: the random choices belong to the seed position, so the saved
+  pools say where each position goes. `poolByPosition` uses that for the Teams tab's pending
+  pools, and leaves a position unknown only when its pot is, or was, short. The server half
+  of that claim is tested in `poolDraw.test.js`.
+
+Given up: showing a pots draw before it is saved. The seed does not exist until the server
+makes it, so the creation form shows pot 1 and marks the rest "drawn on save".
+
+## Results Exports Are Fixed Pages Built From Row Budgets
+
+Decided and built 2026-11-14.
+
+Three printable exports share one route, `/tournaments/view/:id/results/:kind`: `fixtures`
+(completed fixtures, following the Fixtures & Schedule tab's filters), `final` (the final
+ranking) and `pack` (cover, final ranking, then each division's standings, results and
+knockout). The route sits outside the App shell beside the schedule print, and for the same
+reason.
+
+- **Print through the browser, no PDF library.** `window.print()` on A4 portrait with
+  `@page { margin: 0 }`, so the cover artwork and the footer band reach the paper's edge.
+  `pdf-lib` stays for scoresheets only.
+- **Every page is a fixed A4 block, filled in JavaScript.** `utils/resultsExportLayout.js`
+  decides what goes on which page from fixed block heights and a body budget, the way
+  `schedulePrintLayout.js` does. The browser's own page breaking cannot repeat a page
+  header and footer or keep a heading with its rows. The cost is a contract: every height in
+  `BLOCK_HEIGHTS` is repeated in `styles/results-export.css`, marked `layout:`, and a
+  mismatch clips rows off the paper with no error. The module is tested; the stylesheet is
+  not.
+- **Nothing is recomputed.** Rankings, standings rows and their order, and placing notes are
+  the server's, shown as sent. Sets won and the bold winner on a card use `setsWon`, the
+  helper `FixtureRow` uses.
+- **Completed fixtures only.** Live, upcoming and cancelled fixtures have no result, so a
+  status filter other than Completed exports nothing.
+- **Filters travel in the query string.** The tabs keep their filter state; the link
+  carries it. Day and court are applied through the schedule's entries, as `ScheduleTab`
+  applies them.
+- **The knockout is the app's own bracket.** `BracketView` is rendered unchanged inside a
+  wrapper that pins the light theme tokens and zooms it to fit one page; it is never split.
+  The pack always draws it. The fixture export draws it only while nothing but the division
+  is filtered, because any other filter can take matches out of the tree; otherwise knockout
+  fixtures are cards. The fit is measured in the browser, so it has no unit test.
+- **Offered to organiser roles only, as presentation.** The links and the page appear when
+  `can.enterCurrentRoundResults` is true. The data is already public, so this is not
+  security; it keeps an official-looking record from being produced by anyone.
+- **The stylesheet is injected, not imported.** `results-export.css` carries `html` and
+  `body` print rules, so `ResultsPrint.jsx` injects it for the life of the route, as
+  `SchedulePrint.jsx` does with `schedule-export.css`.
+- **The artwork is the repository's.** `public/assets/2.webp` is the cover band and
+  `9.webp` the page header; the header's drawn lines continue the two lines in `9.webp`.
+- **Titles are hand-lettered in an open face.** The example pack's titles are Pluma Thin, a
+  Canva font whose licence could not be confirmed, so it was neither bundled nor traced.
+  Page titles and the cover title use Patrick Hand SC instead (SIL Open Font License 1.1),
+  the nearest open face to the lettering in the artwork. It is self-hosted at
+  `public/assets/fonts/` with its licence beside it and declared only in
+  `results-export.css`, so the app's own pages never load it. This is the one exception to
+  DESIGN.md's single-typeface rule, and it applies to paper only.
+
+## Help Is A Modal Of Topics, And Explanations Live There
+
+Decided 2026-11-15; built and its media captured the same day.
+
+The help is a centred modal (`components/HelpModal.jsx`, opened through `useHelp()` from
+`HelpProvider.jsx`). It replaces the 2026-08-29 slide-in side panel. Above 768px it shows a
+topic list in a sidebar and the current topic beside it; below 768px it is full screen with
+a topic picker at the top.
+
+- **Content shape.** `helpContent.js` holds `HELP_TOPICS`: each topic has `sections`, each
+  section an `id`, a heading, paragraphs, an optional table from `helpTables.js`, optional
+  `media` and optional `steps` (shown one at a time with Back and Next by `HelpStepper`).
+  Media is `{ type: 'image' | 'animation', src, still?, phoneSrc?, phoneStill?, alt }`,
+  rendered by `HelpMedia` as a `<picture>`.
+- **Explanations live in help, not on the page.** Pages keep labels, controls, live status
+  and a "?" (`HelpButton`) that opens the matching topic scrolled to a section. Every modal
+  built on `CreateModal` gets a "?" beside its close button, and the floating help button
+  sits above modal backdrops. Exempt from the rule: empty and error states, live counts and
+  status, confirm dialogs, Home, About and Legal. One-line descriptions inside choice cards
+  stay.
+- **"?" is always an icon**, never question text, with an accessible label and the
+  `IconTooltip`. `Tooltip.jsx` is gone; the Auto-schedule sheet has one "?" for the sheet.
+- **Help over a modal.** The help opens over whatever modal is open; Escape closes only the
+  help, and `CreateModal`'s scroll lock is released only by the modal that took it.
+- **Media.** Captured on the test instance with invented test data, light theme, at a
+  1280×800 desktop viewport and a 390×800 phone viewport, saved as WebP in
+  `public/assets/help/` named `<topic>--<section>[--<step>]` with `--still`, `--phone` and
+  `--phone-still` variants. Animations are recorded with Claude in Chrome's GIF recorder
+  and converted to animated WebP with a one-off `sharp` script (never a project
+  dependency). Every animation has a still, shown under `prefers-reduced-motion: reduce`,
+  because an `<img>` cannot pause. The `// Shot:` comment beside each media item is the
+  shot list for recapturing. Chrome will not size a window below about 657px, so phone
+  captures load the app in a 390px same-origin iframe; native drag-and-drop is driven by
+  dispatched `DragEvent`s, since a synthetic mouse drag does not start it. The owner reviews
+  the media and replaces any they want.
+- **Left without media on purpose (2026-11-15):** the Discover intro (it would show other
+  people's tournaments on the instance), the three collaborator shots (they need a second
+  account), and the Save-button animation and Saved Tournaments list (Save appears only on a
+  tournament you did not create). On the schedule board, dragging a fixture from the sidebar
+  and moving or resizing a match have desktop media only: a phone does neither.
+
+## What's New Is Keyed To A Release
+
+Decided and built 2026-11-15.
+
+A "What's new" popup (`components/WhatsNewModal.jsx`) shows one slide per major change in a
+release, on whichever page inside the App shell someone lands on first. It never appears
+on `/login` or the print and export pages, which sit outside the shell.
+
+- **The release identifier is `release` in `tourganiser-ui/src/whatsNew.js`**, beside the
+  slides. Writing the next release's slides and changing that string is the one act that
+  shows the popup again. `package.json`'s version is not used, and no slides means it never
+  shows.
+- **Shown to everyone**, first-time visitors included.
+- **Remembered per browser, against the release.** Closing it records the release in
+  `sessionStorage` (`tourganiser:whats-new-closed`), so it returns next session; with
+  "Don't show this again" ticked, in `localStorage` (`tourganiser:whats-new-dismissed`),
+  so it stays hidden until the release changes. Every way of closing counts: ×, Escape,
+  the backdrop and Done. The rules are `utils/whatsNewSeen.js` (pure, tested with fake
+  storage); `utils/whatsNewBrowser.js` applies them to the real storage, treats storage
+  that throws as empty, and keeps a once-per-load flag so a remount after `/login` cannot
+  re-show it where storage is blocked.
+- **Reopened from the help's topic list** ("What's new", an entry in the list, not a help
+  topic). A deliberate reopen ignores the stored records; closing it follows the same rules.
+- **Slides reuse the help's pieces:** `CreateModal`, `HelpStepper` (steps gained an
+  optional `title`) and `HelpMedia`. Media follows the help's arrangement and lives in
+  `public/assets/whats-new/`, named `whats-new-<release>--<slide id>`. The 1.1 slides
+  reuse three of the help captures and add one of the collaborator role table.
+
+## A Division Is A Tint, Not A Dot
+
+Decided and built 2026-11-21.
+
+The schedule maker and the Fixtures & Schedule tab show a fixture's division as a
+background tint in that division's colour (from `divisionColorStyle`).
+
+- **Tint, not a solid fill.** The division colour is mixed into the surface with
+  `color-mix()`, and the text keeps the theme's normal colour. White text on a solid
+  accent fails for amber and green. How strong the tint is lives in one property per
+  stylesheet and per theme:
+  - board cards and fixture pills use `--schedule-division-tint` in `schedule-maker.css`
+    (22% light, 30% dark; the pills use half that)
+  - fixture rows use `--tv-division-tint` in `tournament-view.css` (16% light, 20% dark,
+    raised from 8%/12% on 2026-11-21 because the hue was hard to name), plus a solid
+    1px border in the division colour
+- **Board cards keep the 3px division left border** as an accent.
+- **Pools are told apart with a letter badge, not with colour.** The badge sits top-right
+  on every board card size and comes from `fixture.pool` through `getEntryPoolLetter`. It
+  appears only when the API sets `pool`, which means a non-knockout round with 2+ pools.
+  Shades of one hue were rejected because they blur together past three or four pools.
+- **Only in a multi-division tournament.** A single-division tournament keeps the blue
+  board cards and neutral rows. The existing `divisionName` / `showDivision` gates decide
+  this.
+- **The row's division dot was removed** because it was too easy to confuse with the
+  status dot beside it. The division name stays.
+- **A live row keeps its division colour** (revised 2026-11-22; it was "status beats
+  identity", with the green wash replacing the tint). A live row has no green on it at
+  all, in any tournament: it keeps the border and background every row gets. Its status
+  dot pulses instead (a ring growing out of the dot, every 1.6s; still under
+  prefers-reduced-motion). A green ring around the whole row was tried the same day and
+  removed.
+- **Only a live match has a status dot, and it is red** (2026-11-22). Upcoming, completed
+  and cancelled rows have none, since the row's score (or lack of one) already says it.
+  The red is its own token, `--tv-live` (rgb(196, 0, 0) light, rgb(240, 20, 20) dark),
+  not `--error-color`, so live is not read as an error. The same dot marks a live card in
+  On court now; that card also keeps its light green border.

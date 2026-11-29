@@ -2,6 +2,7 @@ import { v4 as uuidv4 } from "uuid";
 import DatabaseConnection from "../config/db.js";
 import { fixturesRepository } from "../repositories/fixtures.repository.js";
 import { divisionsRepository } from "../repositories/divisions.repository.js";
+import { assertCan, capabilitiesFor, resolveRole } from "../utils/tournamentPermissions.js";
 import { AppError } from "../errors.js";
 
 const db = DatabaseConnection();
@@ -40,11 +41,12 @@ async function updateResult(fixtureId, userId, sets, finished) {
         throw new AppError("FIXTURE_NOT_FOUND");
     }
 
-    // requireAuth proves the caller is logged in. This proves the tournament is
-    // theirs, the same check progression's loadDivision makes one level up.
-    if (fixture.created_by !== userId) {
-        throw new AppError("NOT_TOURNAMENT_OWNER");
-    }
+    // requireAuth proves the caller is logged in. This proves they may write here.
+    // A role limited to the current round is checked inside the transaction below,
+    // once the division is locked.
+    const role = await resolveRole(fixture.tournament_id, fixture.created_by, userId);
+    assertCan(role, "enterCurrentRoundResults");
+    const { enterAnyRoundResults } = capabilitiesFor(role);
 
     // A knockout placeholder still reading "Rank 1" has nobody to score.
     if (!fixture.team_1 || !fixture.team_2) {
@@ -59,17 +61,46 @@ async function updateResult(fixtureId, userId, sets, finished) {
     return await db.withTransaction(async (client) => {
         await assertRoundNotLocked(fixture, client);
 
+        if (!enterAnyRoundResults) {
+            await assertCurrentRound(fixture, client);
+        }
+
+        if (status === "COMPLETED") {
+            await assertKnockoutHasWinner(fixture, scored, client);
+        }
+
+        // entered_by is stamped on every write, the organiser's included, so the
+        // attribution always names whoever last touched the result.
         await fixturesRepository.updateResult(
             fixtureId,
             [scored.map((set) => set[0]), scored.map((set) => set[1])],
             status,
-            client
+            client,
+            userId
         );
 
         const completedGames = await syncCompletedGames(fixture, client);
 
         return { id: fixtureId, status, completedGames };
     });
+}
+
+// A role without enterAnyRoundResults writes to the current round only:
+// state.currentRound, read the way progression's loadDivision reads it. Which
+// fixtures have teams bound cannot answer this, because every leg of a League is
+// bound from the start. Roles above that are not held to this: a result entered
+// wrongly in an earlier round has to have a route to correction.
+//
+// A division with no rounds has no current round to hold anyone to.
+async function assertCurrentRound(fixture, client) {
+    const state = normalizeState(await divisionsRepository.getStateForUpdate(fixture.division_id, client));
+    const rounds = Array.isArray(state.rounds) ? state.rounds : [];
+    const current = Number.isInteger(state.currentRound) ? state.currentRound : 0;
+    const holding = rounds.findIndex((round) => round.name === roundHolding(fixture.round));
+
+    if (rounds.length > 0 && holding !== current) {
+        throw new AppError("EDITOR_ROUND_NOT_CURRENT");
+    }
 }
 
 // A round is locked for editing the moment progression commits its results —
@@ -84,6 +115,28 @@ async function assertRoundNotLocked(fixture, client) {
 
     if (round && Array.isArray(round.results) && round.results.length > 0) {
         throw new AppError("ROUND_LOCKED");
+    }
+}
+
+// A knockout match decides who goes through, so it cannot end level: progression
+// would have nobody to send on, and once skipped such a match and moved every
+// later team up a place. Cancelling one is a different result — neither team
+// could play, and the next round's opponent gets a walkover — and the 0-0
+// convention derives CANCELLED, not COMPLETED, so it never reaches here.
+//
+// The state is read only once the sets are level, so an ordinary result costs
+// nothing extra. A fixture whose round is not in state is not held to this, as
+// it is not counted anywhere either — see syncCompletedGames.
+async function assertKnockoutHasWinner(fixture, sets, client) {
+    const [teamOneSets, teamTwoSets] = setsWon(sets);
+    if (teamOneSets !== teamTwoSets) return;
+
+    const state = normalizeState(await divisionsRepository.getStateForUpdate(fixture.division_id, client));
+    const rounds = Array.isArray(state.rounds) ? state.rounds : [];
+    const round = rounds.find((round) => round.name === roundHolding(fixture.round));
+
+    if (round?.type === "knockout") {
+        throw new AppError("KNOCKOUT_NEEDS_WINNER");
     }
 }
 
@@ -112,7 +165,7 @@ async function syncCompletedGames(fixture, client) {
 
     const completedGames = await fixturesRepository.countCompletedInRounds(
         fixture.division_id,
-        fixtureRoundsOf(rounds[roundIndex].name),
+        fixtureRoundsOf(rounds[roundIndex].name, rounds[roundIndex].placement),
         client
     );
 
@@ -126,21 +179,39 @@ async function syncCompletedGames(fixture, client) {
 }
 
 // The third-place playoff carries its own round name but lives inside the
-// Finals round — see generateKnockoutFixtures. These two functions are that one
-// exception, read in each direction.
+// Finals round — see generateKnockoutFixtures. Placement matches do the same in
+// whichever round holds them, and name it: "<round> · <label>", so the holding
+// round can be read off the name alone, without the division's state. These two
+// functions are that mapping, read in each direction.
 
 // Which round in state.rounds holds a fixture carrying this round name.
 function roundHolding(fixtureRound) {
-    return fixtureRound === THIRD_PLACE ? FINALS : fixtureRound;
+    if (fixtureRound === THIRD_PLACE) return FINALS;
+    if (isPlacementRound(fixtureRound)) return fixtureRound.slice(0, fixtureRound.indexOf(PLACEMENT_SEPARATOR));
+    return fixtureRound;
 }
 
-// Which fixture round names belong to this round in state.rounds.
-function fixtureRoundsOf(roundName) {
-    return roundName === FINALS ? [FINALS, THIRD_PLACE] : [roundName];
+// Which fixture round names belong to this round in state.rounds. `placement`
+// is the round's own placement list, when it has one — see
+// divisions.service.js's addPlacementMatches.
+function fixtureRoundsOf(roundName, placement = []) {
+    const names = roundName === FINALS ? [FINALS, THIRD_PLACE] : [roundName];
+    const placementNames = (Array.isArray(placement) ? placement : [])
+        .map((entry) => entry.name)
+        .filter((name) => name && !names.includes(name));
+
+    return [...names, ...new Set(placementNames)];
+}
+
+// A placement match's fixture round, as opposed to a round's own name or the
+// 3rd-place playoff's.
+export function isPlacementRound(fixtureRound) {
+    return typeof fixtureRound === "string" && fixtureRound.includes(PLACEMENT_SEPARATOR);
 }
 
 const FINALS = "Finals";
 const THIRD_PLACE = "3rd Place Playoff";
+export const PLACEMENT_SEPARATOR = " · ";
 
 // Scores arrive as [[teamOneScore, teamTwoScore], ...], one pair per set. An
 // empty list is valid and clears the result, which is how a match is reopened.
@@ -173,6 +244,17 @@ const MAX_SET_SCORE = 999;
 
 function isScore(value) {
     return Number.isInteger(value) && value >= 0 && value <= MAX_SET_SCORE;
+}
+
+// The sets each side took, as [teamOne, teamTwo]. A set counts for whichever team
+// scored more in it and a level set for neither — the rule applyFixtureToStandings
+// uses in utils/standings.js. Shared with progression, so the check on writing a
+// knockout result and the reading of it later cannot disagree about who won.
+export function setsWon(sets) {
+    return sets.reduce(
+        ([teamOne, teamTwo], [one, two]) => [teamOne + (one > two ? 1 : 0), teamTwo + (two > one ? 1 : 0)],
+        [0, 0]
+    );
 }
 
 // The four statuses, per docs/tournament-rules.md. CANCELLED is the one the
@@ -213,8 +295,10 @@ export const fixtureService = {
 
 // helper functions
 
-export function generateFixtures(rounds){
-    let matchNo = 1;
+// `firstMatchNo` lets a caller generate the tail of a division — its knockout
+// rounds alone — numbered on from the fixtures it keeps.
+export function generateFixtures(rounds, firstMatchNo = 1){
+    let matchNo = firstMatchNo;
     let fixtures = [];
     rounds.forEach(round => {
         let result;
@@ -358,8 +442,24 @@ export function generatePartialRoundRobinPairs(teamIds, gamesPerTeam){
     return pairs;
 }
 
+// The 3rd-place playoff, told by what the group holds rather than where it sits:
+// the final is always the two semifinal winners, places 0 and 1 of the round
+// before, so the Finals round's other match is the playoff. Its position cannot
+// say so, because a division playing the final only has no playoff and its final
+// is then the round's first group.
+function isThirdPlaceGroup(round, group) {
+    return round.name === FINALS && !(group[0] === 0 && group[1] === 1);
+}
+
 function generateKnockoutFixtures(matchNo, round){
     const fixtures = [];
+    // A placement group's fixture carries the name addPlacementMatches gave it.
+    const placementNames = new Map(
+        (Array.isArray(round.placement) ? round.placement : [])
+            .filter((entry) => entry.name)
+            .map((entry) => [entry.group, entry.name])
+    );
+
     round.groups.forEach((group, index) => {
         if (group.length < 2) return;
 
@@ -368,7 +468,7 @@ function generateKnockoutFixtures(matchNo, round){
             matchNo: matchNo++,
             team1: group[0],
             team2: group[1],
-            round: (round.name === "Finals" && index === 0) ? "3rd Place Playoff" : round.name,
+            round: placementNames.get(index) ?? (isThirdPlaceGroup(round, group) ? THIRD_PLACE : round.name),
             placeholder1: Number.isInteger(group[0]),
             placeholder2: Number.isInteger(group[1]),
         })

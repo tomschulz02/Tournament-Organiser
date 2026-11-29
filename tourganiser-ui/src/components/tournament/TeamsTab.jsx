@@ -1,15 +1,18 @@
 import { useRef, useState } from 'react';
 import DivisionSelector from './DivisionSelector';
 import Icon from '../Icons';
+import IconTooltip from '../IconTooltip';
+import HelpButton from '../HelpButton';
 import LoadingScreen from '../LoadingScreen';
 import SectionState from './SectionState';
 import TeamIdentity from './TeamIdentity';
 import { isNotStarted } from './tournamentStatus';
-import { useConfirm } from '../ConfirmDialog';
+import { useConfirm } from '../ConfirmContext';
 import { useMessage } from '../../MessageContext';
 import { useHelpTopic } from '../../HelpContext';
 import { updateDivisionTeams } from '../../requests';
-import { TEAM_NAME_MAX, parseBulkTeamNames } from '../create/divisionFormats';
+import { TEAM_NAME_MAX, getPoolDrawLabel, parseBulkTeamNames, poolDrawOf } from '../create/divisionFormats';
+import { poolByPosition } from '../create/divisionPreview';
 
 // The teams in one division, in seed order.
 //
@@ -36,7 +39,7 @@ export default function TeamsTab({
 	divisions = [],
 	selectedDivisionId,
 	onSelectDivision,
-	creator = false,
+	canManageSetup = false,
 	status,
 	onChanged,
 }) {
@@ -57,10 +60,10 @@ export default function TeamsTab({
 	const [confirming, setConfirming] = useState(null);
 	const [busy, setBusy] = useState(false);
 
-	// Below 768px, Groups and Team List take turns rather than stacking — see
-	// the icon toggle in the render. Above that width both are always visible
-	// side by side and this state is simply unused.
-	const [mobileTeamsView, setMobileTeamsView] = useState('groups');
+	// Pools or Full list, for a Classic division, at every width. Null until the
+	// reader picks one, so the default below can follow the role and the
+	// tournament's status rather than being fixed on first render.
+	const [teamsView, setTeamsView] = useState(null);
 
 	// The row being carried and the row it is over. Indices rather than keys,
 	// because a move is expressed as a pair of positions.
@@ -105,9 +108,47 @@ export default function TeamsTab({
 	//
 	// Hidden rather than disabled, and hidden rather than offered-then-refused:
 	// see tournamentStatus.js.
-	const canEditTeams = creator && isNotStarted(status);
+	const canEditTeams = canManageSetup && isNotStarted(status);
 
 	const setTeams = (rows) => setDraft({ divisionId: division.id, teams: rows });
+
+	// Pools are a Classic idea; a League division is one list. The organiser who
+	// can still reseed lands on the Full list, where seeding is changed; everyone
+	// else lands on the pools.
+	const isClassic = division.type === 'Classic';
+	const view = isClassic ? (teamsView ?? (canEditTeams ? 'list' : 'pools')) : 'list';
+
+	// The pool each row will land in once saved, read from the pending order with
+	// the client's mirror of the server's draw, against the pool each saved team
+	// is in now. Rows whose pool would change are marked in the Full list and
+	// named in the pending bar.
+	//
+	// The mirror follows the division's own draw, state.poolDraw. A pots draw's
+	// random choices belong to the seed position, so the saved pools say where
+	// each position goes; a position whose pot is redrawn by the change has no
+	// pool to show until it is saved (null — see poolByPosition).
+	const poolDraw = poolDrawOf(division.state?.poolDraw?.method);
+	const savedPools = isClassic ? savedPoolOf(division) : new Map();
+	const pendingPools = new Map();
+	if (isClassic) {
+		poolByPosition(
+			teams.length,
+			getDivisionStructure(division).numGroups,
+			poolDraw,
+			saved.map((team) => savedPools.get(team.id)),
+		).forEach((pool, position) => pendingPools.set(teams[position].key, pool));
+	}
+	const drawnOnSave = [...pendingPools.values()].some((pool) => pool === null);
+	const poolChanges = teams
+		.filter(
+			(row) =>
+				row.id !== null &&
+				savedPools.has(row.id) &&
+				pendingPools.get(row.key) !== null &&
+				savedPools.get(row.id) !== pendingPools.get(row.key),
+		)
+		.map((row) => ({ key: row.key, name: row.name, from: savedPools.get(row.id), to: pendingPools.get(row.key) }));
+	const movedKeys = new Set(poolChanges.map((change) => change.key));
 
 	const closeForms = () => {
 		setEditingKey(null);
@@ -158,7 +199,12 @@ export default function TeamsTab({
 	};
 
 	const handleRemove = async (row) => {
-		const confirmed = await confirm(`Remove ${row.name} from ${division.name}?`);
+		const confirmed = await confirm('Nothing is changed until you save the division.', {
+			title: `Remove ${row.name} from ${division.name}?`,
+			confirmLabel: 'Remove team',
+			cancelLabel: 'Keep',
+			danger: true,
+		});
 		if (!confirmed) return;
 
 		setTeams(teams.filter((entry) => entry.key !== row.key));
@@ -269,7 +315,12 @@ export default function TeamsTab({
 		if (divisionId === division.id) return;
 
 		if (dirty) {
-			const confirmed = await confirm(`Discard the unsaved changes to ${division.name}?`);
+			const confirmed = await confirm(`The changes you made to ${division.name} have not been saved.`, {
+				title: 'Discard unsaved changes?',
+				confirmLabel: 'Discard changes',
+				cancelLabel: 'Keep editing',
+				danger: true,
+			});
 			if (!confirmed) return;
 		}
 
@@ -360,7 +411,7 @@ export default function TeamsTab({
 							onClick={bulkAdding ? handleAddBulk : handleAdd}>
 							{bulkAdding ? 'Add teams' : 'Add'}
 						</button>
-						<button type="button" className="tv-subtle-action" disabled={busy} onClick={cancelAdding}>
+						<button type="button" className="tv-icon-button" disabled={busy} onClick={cancelAdding}>
 							Cancel
 						</button>
 					</div>
@@ -380,17 +431,20 @@ export default function TeamsTab({
 				</SectionState>
 			) : (
 				<>
-					<p className="tv-fixtures-count">
-						{teams.length} team{teams.length === 1 ? '' : 's'}
-					</p>
-
-					{/* Said rather than left to be discovered. Only the one branch
-					    now: once the tournament has started the handles are not on
-					    screen either, and there is nothing left to explain. */}
-					{canEditTeams && teams.length > 1 && (
-						<p className="tv-teams-seed-note">
-							This order is the seeding. Drag a team by its handle to move it, then Save.
+					{/* A Classic division counts its teams beside the view toggle. */}
+					{!isClassic && (
+						<p className="tv-fixtures-count">
+							{teams.length} team{teams.length === 1 ? '' : 's'}
 						</p>
+					)}
+
+					{/* The seeding and how to reorder it are explained in help. Only
+					    while the order can still change: once the tournament has
+					    started the handles are not on screen either. */}
+					{canEditTeams && teams.length > 1 && (
+						<div className="tv-teams-help">
+							<HelpButton topic="tournament-teams" section="organiser" />
+						</div>
 					)}
 
 					<ul
@@ -416,7 +470,7 @@ export default function TeamsTab({
 									key={row.key}
 									className={`tv-team-row${draggingIndex === index ? ' tv-team-row--dragging' : ''}${
 										overIndex === index && draggingIndex !== index ? ' tv-team-row--over' : ''
-									}`}
+									}${movedKeys.has(row.key) ? ' tv-team-row--moved' : ''}`}
 									onDragOver={(event) => canEditTeams && handleDragOver(event, index)}
 									onDrop={(event) => canEditTeams && handleDrop(event, index)}>
 									{canEditTeams && (
@@ -435,6 +489,13 @@ export default function TeamsTab({
 										</button>
 									)}
 
+									{isClassic && pendingPools.has(row.key) && (
+										<PoolTile
+											index={pendingPools.get(row.key)}
+											changed={movedKeys.has(row.key)}
+										/>
+									)}
+
 									{/* The list is in seed order, so a row's position is its
 									    seed. No player counts and no logos — the teams table
 									    is (id, name, division_id) and nothing else. */}
@@ -442,26 +503,48 @@ export default function TeamsTab({
 
 									{canEditTeams && (
 										<span className="tv-team-actions">
-											<button
-												type="button"
-												className="tv-subtle-action"
-												disabled={busy}
-												onClick={() => startEditing(row)}>
-												Edit
-											</button>
-											<button
-												type="button"
-												className="tv-subtle-action tv-subtle-action--danger"
-												disabled={busy}
-												onClick={() => handleRemove(row)}>
-												Remove
-											</button>
+											<IconTooltip label={`Edit ${row.name}`}>
+												<button
+													type="button"
+													className="tv-icon-button tv-icon-button--icon"
+													aria-label={`Edit ${row.name}`}
+													disabled={busy}
+													onClick={() => startEditing(row)}>
+													<Icon name="edit" size={20} fill="currentColor" />
+												</button>
+											</IconTooltip>
+											<IconTooltip label={`Remove ${row.name}`}>
+												<button
+													type="button"
+													className="tv-icon-button tv-icon-button--icon tv-icon-button--danger"
+													aria-label={`Remove ${row.name}`}
+													disabled={busy}
+													onClick={() => handleRemove(row)}>
+													<Icon name="delete" size={20} fill="currentColor" />
+												</button>
+											</IconTooltip>
 										</span>
 									)}
 								</li>
 							),
 						)}
 					</ul>
+
+					{isClassic && canEditTeams && teams.length > 1 && (
+						<p className="tv-teams-legend">
+							<span>
+								<PoolTile index={0} /> Pool the seed lands in
+							</span>
+							<span>
+								<PoolTile index={1} changed /> Pool changes when you save
+							</span>
+							{drawnOnSave && (
+								<span>
+									<PoolTile index={null} /> Drawn at random when you save
+								</span>
+							)}
+						</p>
+					)}
 				</>
 			)}
 		</>
@@ -472,8 +555,8 @@ export default function TeamsTab({
 			<div className="tv-standings-toolbar">
 				<DivisionSelector divisions={divisions} selectedId={division.id} onSelect={handleSelectDivision} />
 
-				{/* Prominent, and absent entirely for anyone who is not the creator —
-				    a viewer sees no management affordance at all, not a disabled one. */}
+				{/* Prominent, and absent entirely for anyone whose role does not cover
+				    it — a viewer sees no management affordance at all, not a disabled one. */}
 				{canEditTeams && !adding && (
 					<button type="button" className="tv-primary-action" onClick={startAdding}>
 						Add Team
@@ -485,12 +568,13 @@ export default function TeamsTab({
 			    division, exactly as in Standings. */}
 			<h2 className="tv-band-heading">{division.name}</h2>
 
-			{creator && dirty && (
+			{canManageSetup && dirty && (
 				<div className="tv-teams-pending">
 					<p className="tv-teams-pending-note">
 						{setChanged
 							? 'Unsaved changes. Saving will regenerate this division’s fixtures.'
 							: 'Unsaved changes.'}
+						{poolChanges.length > 0 && ` ${describePoolChanges(poolChanges)}`}
 					</p>
 
 					<div className="tv-inline-form-actions">
@@ -498,58 +582,32 @@ export default function TeamsTab({
 							{busy && <LoadingScreen variant="inline" />}
 							<span>{busy ? 'Saving…' : 'Save Changes'}</span>
 						</button>
-						<button type="button" className="tv-subtle-action" disabled={busy} onClick={handleDiscard}>
+						<button type="button" className="tv-icon-button" disabled={busy} onClick={handleDiscard}>
 							Discard
 						</button>
 					</div>
 				</div>
 			)}
 
-			{division.type === 'Classic' ? (
-				<>
-					{/* Hidden at 768px and up by the stylesheet, where Groups and
-					    List sit side by side and there is nothing to switch
-					    between. Icons only, mirroring the schedule maker's
-					    grid/list view toggle. */}
-					<div className="tv-teams-view-toggle" role="tablist" aria-label="Teams view">
-						<button
-							type="button"
-							role="tab"
-							aria-selected={mobileTeamsView === 'groups'}
-							aria-label="Groups"
-							className={mobileTeamsView === 'groups' ? 'active' : ''}
-							onClick={() => setMobileTeamsView('groups')}>
-							<Icon name="grid" fill={mobileTeamsView === 'groups' ? '#fff' : 'var(--secondary-text-color)'} />
-						</button>
-						<button
-							type="button"
-							role="tab"
-							aria-selected={mobileTeamsView === 'list'}
-							aria-label="Team List"
-							className={mobileTeamsView === 'list' ? 'active' : ''}
-							onClick={() => setMobileTeamsView('list')}>
-							<Icon name="list" fill={mobileTeamsView === 'list' ? '#fff' : 'var(--secondary-text-color)'} />
-						</button>
-					</div>
+			{isClassic && (
+				<div className="tv-teams-bar">
 
-					<div className="tv-teams-columns">
-						<div
-							className={`tv-teams-columns-groups${
-								mobileTeamsView === 'groups' ? ' tv-teams-columns-groups--active' : ''
-							}`}>
-							<GeneratedGroups division={division} />
-						</div>
-						<div
-							className={`tv-teams-columns-list${
-								mobileTeamsView === 'list' ? ' tv-teams-columns-list--active' : ''
-							}`}>
-							{teamList}
-						</div>
+					<div className="tv-teams-view-toggle" role="group" aria-label="Teams view">
+						<button type="button" aria-pressed={view === 'pools'} onClick={() => setTeamsView('pools')}>
+							<IconTooltip label='Pools'>
+								<Icon name='grid' size={20} fill='currentColor'></Icon>
+							</IconTooltip>
+						</button>
+						<button type="button" aria-pressed={view === 'list'} onClick={() => setTeamsView('list')}>
+							<IconTooltip label='Seeding'>
+								<Icon name='list' size={20} fill='currentColor'></Icon>
+							</IconTooltip>
+						</button>
 					</div>
-				</>
-			) : (
-				teamList
+				</div>
 			)}
+
+			{view === 'pools' ? <PoolsView division={division} pending={dirty} /> : teamList}
 
 			{confirming && (
 				<StructureConfirmation
@@ -571,37 +629,102 @@ export default function TeamsTab({
 // frontend/backend module to import it from, so it's duplicated here — the
 // same reason divisionPreview.js ports server logic instead of importing it.
 function groupLabel(index) {
-	return `Group ${String.fromCharCode(65 + index)}`;
+	return `Pool ${String.fromCharCode(65 + index)}`;
 }
 
-// Read-only: shows what's already saved, not the tab's draft state. A
-// division with no pools yet (no teams) gets the same empty state pattern
-// used elsewhere on this tab.
-function GeneratedGroups({ division }) {
+// Read-only: shows what's already saved, not the tab's draft state — the pools
+// the server generated, so they are the pools fixtures were made from. Seeds are
+// positions in the saved seeding. A division with no pools yet (no teams) gets
+// the same empty state pattern used elsewhere on this tab.
+function PoolsView({ division, pending = false }) {
 	const groups = division.state?.rounds?.[0]?.groups ?? [];
 
 	if (groups.length === 0) {
 		return <SectionState variant="empty" title="No pools yet" message="Pools appear once teams have been added." />;
 	}
 
-	const teamNames = new Map((division.teams ?? []).map((team) => [team.id, team.name]));
+	const teams = division.teams ?? [];
+	const teamNames = new Map(teams.map((team) => [team.id, team.name]));
+	const seeds = new Map(teams.map((team, index) => [team.id, index + 1]));
 
 	return (
-		<div className="tv-teams-groups">
-			{groups.map((group, index) => (
-				<article key={index} className="tv-teams-group-card">
-					<div className="tv-teams-group-card-head">{groupLabel(index)}</div>
+		<div className="tv-pools">
+			{pending && (
+				<p className="tv-teams-seed-note">
+					These are the saved pools.
+					<HelpButton topic="tournament-teams" section="pools-view" />
+				</p>
+			)}
 
-					{group.map((teamId, seedIndex) => (
-						<div key={teamId} className="tv-teams-group-card-row">
-							<span className="tv-teams-group-card-seed">{seedIndex + 1}</span>
-							<span>{teamNames.get(teamId) ?? 'Unknown team'}</span>
-						</div>
-					))}
-				</article>
+			{groups.map((group, index) => (
+				<section key={index} className="tv-pool" aria-label={groupLabel(index)}>
+					<div className="tv-pool-head">
+						<PoolTile index={index} />
+						<h3 className="tv-pool-name">{groupLabel(index)}</h3>
+						<span className="tv-pool-rule" aria-hidden="true" />
+					</div>
+
+					<ul className="tv-pool-teams">
+						{group.map((teamId) => (
+							<li key={teamId} className="tv-pool-team">
+								<TeamIdentity name={teamNames.get(teamId) ?? 'Unknown team'} />
+								{seeds.has(teamId) && (
+									<span className="tv-pool-seed" aria-label={`Seed ${seeds.get(teamId)}`}>
+										{seeds.get(teamId)}
+									</span>
+								)}
+							</li>
+						))}
+					</ul>
+				</section>
 			))}
 		</div>
 	);
+}
+
+// A pool's letter in a neutral tile. Neutral because identity colours belong to
+// divisions (DESIGN.md); a ring marks a seed whose pool changes on save.
+function PoolTile({ index, changed = false }) {
+	// A seed a pots draw places at random once the change is saved.
+	if (index === null) {
+		return (
+			<span className="tv-pool-tile tv-pool-tile--pending" title="Drawn at random when saved">
+				<span aria-hidden="true">–</span>
+				<span className="tv-visually-hidden">Pool drawn when saved</span>
+			</span>
+		);
+	}
+
+	const letter = String.fromCharCode(65 + index);
+
+	return (
+		<span
+			className={`tv-pool-tile${changed ? ' tv-pool-tile--changed' : ''}`}
+			title={changed ? `Moves to Pool ${letter} when saved` : `Pool ${letter}`}>
+			<span aria-hidden="true">{letter}</span>
+			<span className="tv-visually-hidden">{changed ? `Moves to Pool ${letter}` : `Pool ${letter}`}</span>
+		</span>
+	);
+}
+
+// Team id -> index of the pool it is saved in.
+function savedPoolOf(division) {
+	const pools = new Map();
+	(division.state?.rounds?.[0]?.groups ?? []).forEach((group, index) =>
+		(Array.isArray(group) ? group : []).forEach((teamId) => pools.set(teamId, index)),
+	);
+	return pools;
+}
+
+// The pending bar's sentence about pools. Each move by name while that stays a
+// short sentence; a count once it would not.
+function describePoolChanges(changes) {
+	const letter = (index) => String.fromCharCode(65 + index);
+
+	if (changes.length > 3) return `${changes.length} teams change pool.`;
+
+	const parts = changes.map((change) => `${change.name} to Pool ${letter(change.to)}`);
+	return `Pools change: ${parts.join(', ')}.`;
 }
 
 // A saved team keys on its id; one that has never been saved has none, so the
@@ -739,7 +862,7 @@ function TeamNameForm({ label, value, busy, submitLabel, onChange, onSubmit, onC
 				<button type="button" className="tv-primary-action" disabled={busy} onClick={onSubmit}>
 					{submitLabel}
 				</button>
-				<button type="button" className="tv-subtle-action" disabled={busy} onClick={onCancel}>
+				<button type="button" className="tv-icon-button" disabled={busy} onClick={onCancel}>
 					Cancel
 				</button>
 			</div>
